@@ -1,24 +1,17 @@
-"Usage: recover_the_restriction_site_of_each_dart_site.R (--out1 <O1>) <input1>
--h --help    show this
---out1   name1    specify the name for the first output file
-recover_the_restriction_site_of_each_dart_site.R -h | --help  show this message
-" -> doc
+source(snakemake@input[["io"]])
 
-# load the docopt library
-require(docopt)
-# retrieve the command-line arguments
-opts <- docopt(doc)
+sites <- read_bed(snakemake@input[["sites"]])
+plus <- sites[sites$strand == "+", , drop = FALSE]
+minus <- sites[sites$strand == "-", , drop = FALSE]
+if (anyDuplicated(plus$id) || anyDuplicated(minus$id) || !setequal(plus$id, minus$id)) {
+    stop("Expected one pair of internal cytosines per merged MS-DArT site.")
+}
+minus <- minus[match(plus$id, minus$id), , drop = FALSE]
+if (any(plus$chr != minus$chr | plus$start < 1L | plus$start + 1L != minus$start |
+        plus$end != minus$start | minus$end != minus$start + 1L)) {
+    stop("Invalid internal CpG coordinates in the merged BED.")
+}
 
-brasuz_methylated_sites <- read.table(opts$`<input1>`, header = F, sep = "\t")
-brasuz_methylated_sites <- brasuz_methylated_sites[brasuz_methylated_sites$V6 == "+", ]
-
-brasuz_methylated_sites_mspI <- brasuz_methylated_sites
-brasuz_methylated_sites_mspI$V2 <- brasuz_methylated_sites_mspI$V2 - 1
-brasuz_methylated_sites_mspI$V3 <- brasuz_methylated_sites_mspI$V3 + 2
-
-write.table(brasuz_methylated_sites_mspI,
-            paste(opts$O1),
-            col.names = F,
-            row.names = F,
-            sep = "\t",
-            quote = F)
+plus$start <- plus$start - 1L
+plus$end <- plus$end + 2L
+write_bed(plus, snakemake@output[[1]])

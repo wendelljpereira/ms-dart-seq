@@ -11,7 +11,6 @@ require(rtracklayer)
 
 # retrieve the command-line arguments
 opts <- docopt(doc)
-save.image()
 
 ## Convert gff to gtf
 gff <- import(opts$`<input1>`)
@@ -33,4 +32,3 @@ write.table(gtf,
             quote = F,
             col.names = F,
             row.names = F)
-

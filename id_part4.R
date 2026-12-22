@@ -11,11 +11,11 @@ id_part4.R -h | --help  show this message
 require(docopt)
 # retrieve the command-line arguments
 opts <- docopt(doc)
+source("context_io.R")
 
-marks_exons <- read.table(opts$`<input1>`, colClasses = "character")
+marks_exons <- context_rows(opts$`<input1>`, 8L)
 
-marks_exons_with_transposons <- read.table(opts$`<input2>`,
-                                           colClasses = "character")
+marks_exons_with_transposons <- context_rows(opts$`<input2>`)
 
 marks_exons_with_transposons_names <- unique(marks_exons_with_transposons$V4)
 marks_exons_with_transposons <- marks_exons[marks_exons$V4 %in% marks_exons_with_transposons_names, ]
@@ -36,9 +36,9 @@ write.table(marks_exons_with_transposons,
             quote = F,
             sep = "\t")
 
-marks_outside_exons <- read.table(opts$`<input3>`, colClasses = "character")
+marks_outside_exons <- context_rows(opts$`<input3>`)
 
-marks_outside_exons_with_transposons <- read.table(opts$`<input4>`, colClasses = "character")
+marks_outside_exons_with_transposons <- context_rows(opts$`<input4>`)
 marks_outside_exons_with_transposons_names <- unique(marks_outside_exons_with_transposons$V4)
 
 non_coding_marks_without_transposons <- marks_outside_exons[!marks_outside_exons$V4 %in% marks_outside_exons_with_transposons_names, ]

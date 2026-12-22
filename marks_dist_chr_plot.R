@@ -16,8 +16,9 @@ require(ggbio)
 require(Gviz)
 require(rtracklayer)
 
-if (file.exists("file_to_plot")) file.remove("file_to_plot")
-if (file.exists("euk.txt")) file.remove("euk.txt")
+# Each plotting job owns its scratch files, even in a parallel run.
+plot_data_path <- tempfile()
+chromosomes_path <- tempfile(fileext = ".bed")
 
 #########################################
 # Generates a file in the Grange format #
@@ -41,9 +42,9 @@ for (i in vezes) {
     result <- restrict(bed_merged, start = ini, end = fim)
     for (j in cromo) {
         atual <- paste("Chr", j, sep = "")
-        scor <- length(grep(atual, result))
+        scor <- sum(as.character(seqnames(result)) == atual)
         line <- paste(atual, ini, fim, "*", scor, sep = "\t")
-        write(line, file = "file_to_plot", append = TRUE)
+        write(line, file = plot_data_path, append = TRUE)
     }
 }
 
@@ -51,7 +52,7 @@ for (i in vezes) {
 # Reads the generated file and makes the plot #
 ###############################################
 
-data2 <- read.table("file_to_plot", header = F)
+data2 <- read.table(plot_data_path, header = F)
 colnames(data2) <- c("chr", "start", "end", "strand", "score")
 bed2 <- with(data2, GRanges(chr, IRanges(start, end), strand, score))
 
@@ -93,17 +94,17 @@ len <- c(40297282,
 chr_file <- data.frame(chr, pos, len)
 
 write.table(chr_file,
-            "euk.txt",
+            chromosomes_path,
             col.names = F,
             row.names = F,
             quote = F,
             sep = "\t")
 
-chr <- import.bed("euk.txt")
+chr <- import.bed(chromosomes_path)
 ncols <- 3
 nrows <- 4
-grid.newpage()
 png(paste(opts$O1), width = 5000, height = 3000)
+grid.newpage()
 
 pushViewport(viewport(layout = grid.layout(nrows, ncols)))
 i <- 0

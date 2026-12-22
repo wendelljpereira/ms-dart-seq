@@ -1,0 +1,24 @@
+name: ms-dart-seq
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python=3.12
+  - snakemake-minimal=9
+  - pyyaml
+  - trimmomatic=0.39
+  - fastqc=0.12
+  - bowtie2=2.5
+  - samtools>=1.17,<2
+  - bedtools=2.31
+  - subread>=2.0.6,<3
+  - r-base>=4.4,<4.6
+  - r-data.table
+  - bioconductor-biostrings
+  - bioconductor-edger
+  - bioconductor-deseq2
+  - r-ggplot2
+  - r-docopt
+  - r-venndiagram
+  - r-corrplot

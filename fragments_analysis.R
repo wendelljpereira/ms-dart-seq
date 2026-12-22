@@ -21,7 +21,6 @@ require(foreach)
 require(Matching)
 require(sjstats)
 
-save.image("fragment_analysis.rda")
 
 # Function to calculate some descriptive statistics.
 descriptive_stats <- function(y){
