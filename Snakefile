@@ -1025,15 +1025,46 @@ rule statistical_tests:
         Rscript statistical_tests.R --out1 {output[8]} --out2 {output[9]} --out3 {output[10]} --out4 {output[11]} {output[4]} {output[5]} {output[6]} {output[7]} {input[2]} {output.plus:q} {input[3]} {input[4]} {input[5]} {input[6]} {input[7]} {input[8]:q} {input[9]:q} {input[10]:q} {input[11]:q} {input[12]:q} {input[13]:q} {input[14]:q} {input[15]:q}
         """
 
+rule sampled_te_overlaps:
+    input:
+        sampled=MERGED,
+        te=config["transposons_file"]
+    output:
+        "exploratory_fisher/sample_te_overlaps.bed"
+    log: "logs/sampled_te_overlaps.log"
+    conda: "environment.yaml"
+    shell:
+        r"""
+        exec 2> {log:q}
+        awk '$6 == "+"' {input.sampled:q} |
+            bedtools intersect -nonamecheck -wo -a - -b {input.te:q} > {output:q}
+        """
+
+
+# Exploratory overlap tests. The sampling/genic enrichment test above has
+# a separate hypothesis and a different population.
 rule fisher_test:
     input:
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[0],
-        expand("{outputs_venn}", outputs_venn=config["venn_plots"]["outputs"])[0],
-        expand("annotation/sample_annot/{annotation_search_outputs}", annotation_search_outputs=config["annotation_search_outputs"])[0],
-        expand("{outputs_venn}", outputs_venn=config["venn_plots"]["outputs"])[1]
+        edge=f"{EDGE_PREFIX}_DE_marks.txt",
+        edge_eligible=f"{EDGE_PREFIX}_eligible.txt",
+        deseq=f"{DESEQ_PREFIX}_DE_marks.txt",
+        deseq_eligible=f"{DESEQ_PREFIX}_eligible.txt",
+        sites=MERGED,
+        genes=FISHER_FILES[2],
+        tes="exploratory_fisher/sample_te_overlaps.bed",
+        io="workflow_io.R",
+        context="context_io.R"
+    params:
+        groups=GROUPS
     output:
+        tests="exploratory_fisher/tests.tsv",
+        members="exploratory_fisher/eligible_ids.tsv",
+        features="exploratory_fisher/site_features.tsv"
+    log: "logs/fisher_test.log"
+    conda: "environment.yaml"
     script:
         "fisher_test_brasuz1.R"
+
 
 #Check the methylations in genes with GbM accordingly with the classification generated with the Brasuz1 v.1.0 Niederhuth et al., 2016 (https://doi.org/10.1186/s13059-016-1059-0)
 rule genes_with_GBM:
