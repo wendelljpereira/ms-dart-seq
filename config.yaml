@@ -1,34 +1,5 @@
-necessary_files:
-    [
-    "mspI_pstI_sites.fa",
-    "Egrandis_297_v2.0.softmasked.fa",
-    "Egrandis_297_v2.0.gene_exons.gff3",
-    "Egrandis_297_v2.0_transposons.bed",
-    "BSgenome.Egrandis.JGI.297_2.0.tar.gz",
-    "E_grandis_circos_chr_sizes.txt",
-    "zr1276_1_CHG_meth.bb",
-    "zr1276_1_CHH_meth.bb",
-    "zr1276_1_CpG_meth.bb",
-    "bigBedToBed",
-    "brasuz_ms_dartseq_postions_renamed_counts.csv",
-    "brasuz_ms_dartseq_postions_renamed.bed",
-    "gene_features_sorted.bed",
-    "13059_2016_1059_MOESM4_ESM.csv"
-    ]
-
-required_files:
-    [
-    "adapters.fa",
-    "bam_to_samples_names.csv",
-    "msp_pst_sites_positions_sorted.bed",
-    "BSgenome.Egrandis.JGI.297_2.0.tar.gz",
-    "mspI_pstI_sites.fa",
-    "Egrandis_297_v2.0_transposons.bed",
-    "Egrandis_297_v2.0.gene_exons.gff3",
-    "E_grandis_all_genes_biomart.rda",
-    "13059_2016_1059_MOESM4_ESM.csv"
-    ]
-
+# Main workflow. See MAINTENANCE.md for the publication snapshot and formats.
+available_cores: 4
 reference_genome: Egrandis_297_v2.0.softmasked.fa
 
 barcodes_files:
@@ -93,12 +64,9 @@ n_of_mapped_reads:
 bam_to_bed:
     bed_name: all_samples.bed
 
-enzymes_sites: msp_pst_sites_positions_sorted.bed
-
 sample_site_definition:
     [
-    "enz_sites_sample_reads_clusters.bed",
-    "enz_sites_sample_reads_clusters_of_interest.bed"
+    "enz_sites_sample_reads_clusters.bed"
     ]
 
 find_unique_pos:
@@ -125,11 +93,6 @@ counts_correction:
 marks_with_msp_outputs:
     [
     "marks_with_counts_bigger_than_0",
-    ]
-
-find_methylation_site_position_inputs_p1:
-    [
-    "BSgenome.Egrandis.JGI.297_2.0.tar.gz"
     ]
 
 find_methylation_site_position_inputs_p2:
@@ -164,15 +127,6 @@ dist_graph:
 
 intersect_marks_params:
     prefix: ["sites_on_the_intersection/MS-DArT"]
-    grupos_intersect: ["true_sites/MS-DArT_marks_with_counts_bigger_than_0.txt"]
-intersect_marks_inputs_g4:
-    [
-    "AEC144_unic_mapped_dart_marks_non_overlap",
-    "CNB10_unic_mapped_dart_marks_non_overlap",
-    "FIB6075_unic_mapped_dart_marks_non_overlap",
-    "GG100_unic_mapped_dart_marks_non_overlap",
-    "VER361_unic_mapped_dart_marks_non_overlap"
-    ]
 
 edgeR_with_DArTCounts_params:
     groups: ["4"]
@@ -210,7 +164,6 @@ tissues_g4:
     "leaf.juv",
     "wood"
     ]
-reference_genome: "Egrandis_297_v2.0.softmasked.fa"
 genome_annotation_file: "Egrandis_297_v2.0.gene_exons.gff3"
 transposons_file: "Egrandis_297_v2.0_transposons.bed"
 
@@ -222,7 +175,6 @@ DEseq2_with_DArTCounts_params:
     no_bio_rep: "FALSE"
     dispersion: "NULL"
     min_msp: 3
-    intersect_file: "grupo4_intersect_marks.txt"
     fdr: 0.05
     log_fold_change: 2
     filter: "posit"
@@ -334,7 +286,8 @@ Circos_params:
 outputs_pcas:
     [
     "pca_group4_all_true_sites_samples.svg",
-    "pca_group4_only_DM_sites_samples.svg"
+    "pca_group4_only_DM_sites_samples.svg",
+    "pca_group4_only_DM_sites_only_MS.svg"
     ]
 
 venn_plots:
@@ -459,8 +412,6 @@ bissulfite_bb:
   ]
 
 bs_binomial_test: BS_CpGs_with_fdr_correction
-
-cpgs_validation: cpgs_validation_methy_info_CpG_raw.rda
 
 ms_dart_seq_validation:
   [

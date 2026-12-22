@@ -1,419 +1,571 @@
-configfile: "config.yaml"
-run_in_slurm_env = True
+import math
+import re
 
-if run_in_slurm_env == True:
-    shell.prefix("module load R/3.5.1; module load trimmomatic/0.36; module load bowtie2/2.3.5; module load samtools/1.8; module load bedtools/2.27.1; module load subread/1.6.2; module load fastqc/0.11.4; module load alfa/1.1.1; ")
+configfile: "config.yaml"
+
+CORES = config["available_cores"]
+if not isinstance(config["fastq"], list):
+    raise ValueError("fastq must be a list of library IDs.")
+if not isinstance(config["barcodes_files"], list) or not config["barcodes_files"]:
+    raise ValueError("barcodes_files must list at least one barcode table.")
+SAMPLES = [str(x) for x in config["fastq"]]
+EDGE = config["edgeR_with_DArTCounts_params"]
+DESEQ = config["DEseq2_with_DArTCounts_params"]
+
+if type(CORES) is not int or CORES < 1:
+    raise ValueError("available_cores must be a positive integer.")
+if not SAMPLES or len(set(SAMPLES)) != len(SAMPLES) or "all_reads" in SAMPLES:
+    raise ValueError("Use distinct sample IDs. 'all_reads' is reserved for pooled mapping.")
+if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.]*", s) for s in SAMPLES):
+    raise ValueError("Use letters, numbers, underscores and internal dots in sample IDs.")
+for model in (EDGE, DESEQ):
+    thresholds = (model["min_msp"], model["fdr"], model["log_fold_change"])
+    finite = all(type(value) in (int, float) and math.isfinite(value) for value in thresholds)
+    if not finite or model["min_msp"] < 0 or not 0 <= model["fdr"] <= 1:
+        raise ValueError("Use finite model thresholds, min_msp >= 0 and 0 <= fdr <= 1.")
+
+    if model["groups"] != ["4"] or model["subset_model"] != "intersect" or model["filter"] != "posit":
+        raise ValueError("This study uses group 4, the common MspI intersection and the positive contrast.")
+    if model["no_bio_rep"] != "FALSE" or model["number_of_tec_rep"] != 1 or model["sep_into"] != 3:
+        raise ValueError("Use the replicated study design and the original four-field library labels.")
+    if model["log_fold_change"] < 0:
+        raise ValueError("The minimum positive log2 fold change must be nonnegative.")
+
+TISSUES = config["tissues_g4"]
+if (config["clones_names"] != ["BRASUZ1"] or config["enzymes"] != ["ms", "hp"]
+        or sorted(TISSUES) != ["leaf.ad", "leaf.juv", "wood"]):
+    raise ValueError("Expected BRASUZ1 adult leaves, juvenile leaves and wood, with ms and hp libraries.")
+GROUPS = ["BRASUZ1_" + tissue for tissue in TISSUES]
+SAMPLE_PATTERN = "|".join(map(re.escape, SAMPLES))
+TRIM = "{sample}.without_barcodes_and_adapters.fq"
+QC_TRIM = "{sample}.without_barc_and_adapt_plus_qc.fq"
+MAPPING = config["mapping"]
+INDEX = "mapping/bowtie2_index"
+POOL_BAM = f"mapping/{config['combine_bam']}"
+BAM = "mapping/{sample}_combined.bam"
+READ_BED = f"bed_files/{config['bam_to_bed']['bed_name']}"
+SITES, MSPI_SITES = [f"restriction_sites/{x}.bed" for x in config["find_methylation_site_position_outputs_p2"]]
+CLUSTERS = f"sample_sites_generation/{config['sample_site_definition'][0]}"
+WITH_PST, WITHOUT_PST, POSITIONS = config["find_unique_pos"]
+TAG_BED = f"bed_files/{POSITIONS}"
+SAF = f"bed_files/{config['featurecounts'][0]}"
+RAW = f"counts/{config['featurecounts'][1]}.tst"
+FIXED_BED = f"bed_files/{config['counts_correction'][0]}"
+FIXED_COUNTS = f"counts/{config['counts_correction'][1]}"
+POSITIVE = f"true_sites/{config['marks_with_msp_outputs'][0]}.txt"
+FRAGMENTS, TARGETS, COUNTS = config["detemines_sampled_site_position"]
+FRAGMENTS = f"position_of_the_sampled_sites/{FRAGMENTS}.bed"
+TARGETS = f"position_of_the_sampled_sites/{TARGETS}"
+MERGED = f"{TARGETS}_merged.bed"
+INTERSECTION = config["intersect_marks_params"]["prefix"][0] + "_intersect_marks.txt"
+EDGE_PREFIX = EDGE["prefix"] + "4"
+DESEQ_PREFIX = DESEQ["prefix"] + "4"
+CONSENSUS = [f"edger_vs_deseq/{x}" for x in config["edger_vs_deseq2_output"]]
+FINAL = [f"methylated_sites/{x}" for x in config["make_bed_methylated_sites"]]
+VALIDATION = config["ms_dart_seq_validation"]
+CPG = f"bs_seq_files/{config['bs_binomial_test']}.bed"
+
+wildcard_constraints:
+    sample=SAMPLE_PATTERN
+
 
 rule all:
     input:
+        FINAL
+
+
+# Read only the requested sample from the supplied barcode tables. Prefixing
+# the comparison keeps IDs such as 001 and 1 distinct in awk.
+TRIM_COMMAND = r"""
+    exec 2> {log:q}
+    crop=$(awk -v sample={wildcards.sample:q} '
+        ("id" $1 == "id" sample) {{ n++; size=$3 }}
+        END {{
+            sub(/\r$/, "", size)
+            if (n != 1 || size !~ /^[0-9]+$/) exit 1
+            print size
+        }}' {input.barcodes:q}) || {{
+        echo "Expected one barcode length for {wildcards.sample}" >&2
+        exit 1
+    }}
+    trimmomatic SE -threads {threads} {input.reads:q} {output:q} \
+        ILLUMINACLIP:{input.adapters:q}:2:30:6 {params.quality} HEADCROP:"$crop" MINLEN:20
+"""
+
 
 rule barcode_removing:
     input:
-        expand("{barcodes_files}", barcodes_files=config["barcodes_files"]),
-        expand("{adapters_file}", adapters_file=config["adapters_file"]),
-        expand("{fastq}.FASTQ", fastq=config["fastq"])
+        barcodes=config["barcodes_files"],
+        adapters=config["adapters_file"],
+        reads="{sample}.FASTQ"
     output:
-        expand("{fastq}.without_barcodes_and_adapters.fq", fastq=config["fastq"])
-    shell:
-        """
-        # defines the input files
+        TRIM
+    params:
+        quality=""
+    threads: CORES
+    log: "logs/barcode_removing/{sample}.log"
+    conda: "environment.yaml"
+    shell: TRIM_COMMAND
 
-        barcode_file1={input[0]}
-        barcode_file2={input[1]}
-        adapters_file={input[2]}
-
-        # execute using the two sets of barcodes
-
-        while read FILE barcode_sequence barcode_size
-        do
-        trimmomatic SE -threads 12 $FILE.FASTQ $FILE.without_barcodes_and_adapters.fq ILLUMINACLIP:$adapters_file:2:30:6 HEADCROP:$barcode_size MINLEN:20
-        done < "$barcode_file1"
-
-        while read FILE barcode_sequence barcode_size
-        do
-        trimmomatic SE -threads 12 $FILE.FASTQ $FILE.without_barcodes_and_adapters.fq ILLUMINACLIP:$adapters_file:2:30:6 HEADCROP:$barcode_size MINLEN:20
-        done < "$barcode_file2"
-
-        """
-
-rule fastqc:
-    input:
-        expand("{fastq}.without_barcodes_and_adapters.fq", fastq=config["fastq"])
-    output:
-        expand("fastqc_after_trimming/{fastq}.without_barcodes_and_adapters_fastqc.html", fastq=config["fastq"]),
-        expand("fastqc_after_trimming/{fastq}.without_barcodes_and_adapters_fastqc.zip", fastq=config["fastq"])
-    shell:
-        """
-        fastqc *.fq
-        mv *fastqc.zip fastqc_after_trimming
-        mv *fastqc.html fastqc_after_trimming
-        """
-
-rule combine_samples:
-    input:
-        expand("{fastq}.without_barcodes_and_adapters.fq", fastq=config["fastq"])
-    output:
-        expand("{combine_samples}", combine_samples=config["combine_samples"])
-    shell:
-        "cat {input} > {output}"
-
-rule mapping:
-    input:
-        expand("{reference_genome}", reference_genome=config["reference_genome"]),
-        expand("{combine_samples}", combine_samples=config["combine_samples"])
-    output:
-        expand("mapping/{mapping}.fq", mapping=config["mapping"]["fastq"]),
-        expand("mapping/{mapping}.sam", mapping=config["mapping"]["sam"])
-    shell:
-        """
-
-            base=$(basename {input[0]} ".fa")
-
-            bowtie2-build -f --threads 24 {input[0]} $base
-
-            bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --score-min L,0,0 -x $base --un {output[0]} -U {input[1]} -S {output[4]}
-
-            bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-2,0 -x $base --un {output[1]} -U {output[0]} -S {output[5]}
-
-            bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-4,0 -x $base --un {output[2]} -U {output[1]} -S {output[6]}
-
-            bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-6,0 -x $base --un {output[3]} -U {output[2]} -S {output[7]}
-
-        """
-
-rule extract_sing_mapping:
-    input:
-        expand("mapping/{mapping}.sam", mapping=config["mapping"]["sam"])
-    output:
-        expand("mapping/{mapping}.single_map.sam", mapping=config["mapping"]["sam"])
-    shell:
-        """
-
-            for sample in `ls mapping/*.sam`
-            do
-            base=$(basename $sample \".sam\")
-
-            samtools view -h mapping/${{base}}.sam | grep -v \"XS:i:\" > mapping/${{base}}.single_map.sam
-            done
-
-        """
-
-rule sam_to_bam:
-    input:
-        expand("mapping/{mapping}.single_map.sam", mapping=config["mapping"]["sam"]),
-    output:
-        expand("mapping/{mapping}.single_map.bam", mapping=config["mapping"]["sam"])
-    shell:
-        """
-
-            for sample in `ls mapping/*single_map.sam`
-            do
-            base=$(basename $sample \".sam\")
-            samtools view -b mapping/${{base}}.sam > mapping/${{base}}.bam
-            samtools sort mapping/${{base}}.bam > mapping/tmp.bam
-            mv mapping/tmp.bam mapping/${{base}}.bam
-            done
-
-        """
-
-rule merge_bam:
-    input:
-        expand("mapping/{mapping}.single_map.bam", mapping=config["mapping"]["sam"])
-    output:
-        expand("mapping/{combine_bam}", combine_bam=config["combine_bam"])
-    shell:
-        """
-
-            samtools merge -f {output[0]} {input[0]} {input[1]} {input[2]} {input[3]}
-            samtools sort {output[0]} > mapping/temp.bam
-
-            mv mapping/temp.bam {output[0]}
-
-        """
-
-rule bam_to_bed:
-    input:
-        expand("mapping/{combine_bam}", combine_bam=config["combine_bam"])
-    output:
-        expand("bed_files/{bed_name}", bed_name=config["bam_to_bed"]["bed_name"])
-    shell:
-        """
-            #conversion from bam to bed
-
-            #Deletes intermediate files
-
-            #rm mapping/*.sam
-            #rm mapping/*map.bam
-
-            bamToBed -i {input[0]} > {output[0]}
-            bedtools sort -i {output[0]} > tmp.bed
-            mv tmp.bed {output[0]}
-
-        """
-
-rule sample_site_definition:
-    input:
-        expand("bed_files/{bed_name}", bed_name=config["bam_to_bed"]["bed_name"]),
-        expand("{enzymes_sites}", enzymes_sites=config["enzymes_sites"])
-    output:
-        expand("sample_sites_generation/{sample_site_definition}", sample_site_definition=config["sample_site_definition"])
-    shell:
-        """
-
-            cat {input[0]} {input[1]} > bed_files/enz_sites_sample_reads.bed
-
-            bedtools sort -i bed_files/enz_sites_sample_reads.bed > bed_files/tmp.bed
-
-            mv bed_files/tmp.bed sample_sites_generation/enz_sites_sample_reads.bed
-
-            bedtools cluster -d -1 -s -i sample_sites_generation/enz_sites_sample_reads.bed > {output[0]}
-
-            Rscript split_clusters.R --out1 {output[1]} {output[0]}
-
-        """
-
-rule find_unique_pos:
-    input:
-        expand("sample_sites_generation/{sample_site_definition}", sample_site_definition=config["sample_site_definition"])[1]
-    output:
-        expand("multiple_bed/{find_unique_pos}", find_unique_pos=config["find_unique_pos"])[0:2],
-        expand("bed_files/{find_unique_pos}", find_unique_pos=config["find_unique_pos"])[2]
-    shell:
-        """
-
-            cd multiple_bed
-            rm -r clusters_without_pstI/
-            rm -r good_clusters/
-
-            awk -F'\t' '{{print > $7".bed"}}' ./../{input[0]}
-
-            Rscript ./../find_unique_positions_from_splited_clusters.R
-
-            cd good_clusters/
-
-            ls |  while read filename;  do cat $filename;  done >./../good_clusters.bed
-
-            cd ..
-
-            cd clusters_without_pstI
-
-            ls |  while read filename;  do cat $filename;  done >./../clusters_without_pstI.bed
-
-            cd ./../../
-
-            cat {output[0]} {output[1]} > {output[2]}
-
-            bedtools sort -i {output[2]} > temp.bed
-            mv temp.bed {output[2]}
-
-            bedtools cluster -d -1 -s -i bed_files/msdartseq_positions.bed > bed_files/tmp.bed
-            mv bed_files/tmp.bed bed_files/msdartseq_positions.bed
-
-            bedtools sort -i {output[2]} > temp.bed
-            mv temp.bed {output[2]}
-
-            awk 'BEGIN{{OFS="\t"}}; {{name="MS-DArT_site_"NR; print $1,$2,$3,name,$5,$6,$8}}' {output[2]} > temp.bed
-            mv temp.bed {output[2]}
-
-        """
 
 rule trimmomatic_to_counts:
     input:
-        expand("{barcodes_files}", barcodes_files=config["barcodes_files"]),
-        expand("{adapters_file}", adapters_file=config["adapters_file"]),
-        expand("{fastq}.FASTQ", fastq=config["fastq"])
+        barcodes=config["barcodes_files"],
+        adapters=config["adapters_file"],
+        reads="{sample}.FASTQ"
     output:
-        expand("{fastq}.without_barc_and_adapt_plus_qc.fq", fastq=config["fastq"])
+        QC_TRIM
+    params:
+        quality="SLIDINGWINDOW:5:25"
+    threads: CORES
+    log: "logs/trimmomatic_to_counts/{sample}.log"
+    conda: "environment.yaml"
+    shell: TRIM_COMMAND
+
+
+rule fastqc:
+    input:
+        expand(TRIM, sample=SAMPLES)
+    output:
+        expand("fastqc_after_trimming/{sample}.without_barcodes_and_adapters_fastqc.{ext}",
+               sample=SAMPLES, ext=["html", "zip"])
+    log: "logs/fastqc.log"
+    conda: "environment.yaml"
     shell:
-        """
+        "exec 2> {log:q}; "
+        "fastqc --outdir fastqc_after_trimming {input:q}"
 
-            # defines the input files
-
-            barcode_file1={input[0]}
-            barcode_file2={input[1]}
-            adapters_file={input[2]}
-
-            # execute using the two sets of barcodes
-
-            while read FILE barcode_sequence barcode_size
-            do
-            trimmomatic SE -threads 12 $FILE.FASTQ $FILE.without_barc_and_adapt_plus_qc.fq ILLUMINACLIP:$adapters_file:2:30:6 SLIDINGWINDOW:5:25 HEADCROP:$barcode_size MINLEN:20
-            done < "$barcode_file1"
-
-            while read FILE barcode_sequence barcode_size
-            do
-            trimmomatic SE -threads 12 $FILE.FASTQ $FILE.without_barc_and_adapt_plus_qc.fq ILLUMINACLIP:$adapters_file:2:30:6 SLIDINGWINDOW:5:25 HEADCROP:$barcode_size MINLEN:20
-            done < "$barcode_file2"
-        """
 
 rule fastqc_to_counts:
     input:
-        expand("{fastq}.without_barc_and_adapt_plus_qc.fq", fastq=config["fastq"])
+        expand(QC_TRIM, sample=SAMPLES)
     output:
-        expand("fastqc_after_trimming/{fastq}.without_barc_and_adapt_plus_qc_fastqc.html", fastq=config["fastq"]),
-        expand("fastqc_after_trimming/{fastq}.without_barc_and_adapt_plus_qc_fastqc.zip", fastq=config["fastq"])
+        expand("fastqc_after_trimming/{sample}.without_barc_and_adapt_plus_qc_fastqc.{ext}",
+               sample=SAMPLES, ext=["html", "zip"])
+    log: "logs/fastqc_to_counts.log"
+    conda: "environment.yaml"
     shell:
-        "fastqc *_qc.fq;"
-        "mv *fastqc.zip fastqc_after_trimming;"
-        "mv *fastqc.html fastqc_after_trimming"
+        "exec 2> {log:q}; "
+        "fastqc --outdir fastqc_after_trimming {input:q}"
+
+
+rule combine_samples:
+    input:
+        expand(TRIM, sample=SAMPLES)
+    output:
+        config["combine_samples"]
+    log: "logs/combine_samples.log"
+    conda: "environment.yaml"
+    shell:
+        "exec 2> {log:q}; "
+        "cat {input:q} > {output:q}"
+
+
+rule bowtie2_index:
+    input:
+        config["reference_genome"]
+    output:
+        directory(INDEX)
+    threads: CORES
+    log: "logs/bowtie2_index.log"
+    conda: "environment.yaml"
+    shell:
+        "mkdir -p {output:q} && bowtie2-build -f --threads {threads} {input:q} {output:q}/ref > {log:q} 2>&1"
+
+
+# Reuse the same index and scoring for the pool and every library. Each pass
+# considers only reads that did not align at the preceding stringency.
+ALIGN_COMMAND = r"""
+    exec 2> {log:q}
+    common=(-p {threads} -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront
+            --end-to-end --no-unal -x {input.index:q}/ref)
+    penalties=(--mp 2 --np 10 --rdg 10 --rfg 10)
+    bowtie2 "${{common[@]}}" --score-min L,0,0 \
+        --un {output.fq[0]:q} -U {input.reads:q} -S {output.sam[0]:q}
+    bowtie2 "${{common[@]}}" "${{penalties[@]}}" --score-min L,-2,0 \
+        --un {output.fq[1]:q} -U {output.fq[0]:q} -S {output.sam[1]:q}
+    bowtie2 "${{common[@]}}" "${{penalties[@]}}" --score-min L,-4,0 \
+        --un {output.fq[2]:q} -U {output.fq[1]:q} -S {output.sam[2]:q}
+    bowtie2 "${{common[@]}}" "${{penalties[@]}}" --score-min L,-6,0 \
+        --un {output.fq[3]:q} -U {output.fq[2]:q} -S {output.sam[3]:q}
+"""
+
+
+rule mapping:
+    input:
+        index=INDEX,
+        reads=config["combine_samples"]
+    output:
+        fq=expand("mapping/{name}.fq", name=MAPPING["fastq"]),
+        sam=expand("mapping/{name}.sam", name=MAPPING["sam"])
+    threads: CORES
+    log: "logs/mapping.log"
+    conda: "environment.yaml"
+    shell: ALIGN_COMMAND
+
 
 rule mapping_to_counts:
     input:
-        expand("{reference_genome}", reference_genome=config["reference_genome"]),
-        expand("{fastq}.without_barc_and_adapt_plus_qc.fq", fastq=config["fastq"])
+        index=INDEX,
+        reads=QC_TRIM
     output:
-        expand("mapping/{fastq}_{map}.fq", fastq=config["fastq"], map=config["mapping"]["fastq"]),
-        expand("mapping/{fastq}{sam_samples}.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
-    shell:
-        """
+        fq=expand("mapping/{{sample}}_{name}.fq", name=MAPPING["fastq"]),
+        sam=expand("mapping/{{sample}}{suffix}.sam", suffix=MAPPING["sam_samples"])
+    threads: CORES
+    log: "logs/mapping_to_counts/{sample}.log"
+    conda: "environment.yaml"
+    shell: ALIGN_COMMAND
 
-            base=$(basename {input[0]} ".fa")
 
-            bowtie2-build -f --threads 24 {input[0]} $base
-
-        # 0 mismatch
-        for sample in `ls ./*_qc.fq`
-        do
-
-        base=$(basename $sample ".without_barc_and_adapt_plus_qc.fq")
-        echo $base
-        bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --score-min L,0,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm0.fq -U $sample -S mapping/${{base}}_mm0.sam
-
-        done
-
-        #1 mismatch
-        for sample in `ls mapping/*_no_mapped_mm0.fq`
-        do
-        base=$(basename $sample "_no_mapped_mm0.fq")
-
-        echo $base
-        bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-2,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm1.fq -U mapping/${{base}}_no_mapped_mm0.fq -S mapping/${{base}}_mm1.sam
-        done
-
-        #2 mismatches
-        for sample in `ls mapping/*_no_mapped_mm1.fq`
-        do
-        base=$(basename $sample "_no_mapped_mm1.fq")
-        echo $base
-        bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-4,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm2.fq -U mapping/${{base}}_no_mapped_mm1.fq -S mapping/${{base}}_mm2.sam
-        done
-
-        #3 mismatches
-        for sample in `ls mapping/*_no_mapped_mm2.fq`
-        do
-        base=$(basename $sample "_no_mapped_mm2.fq")
-
-        echo $base
-        bowtie2 -p 24 -q -k 2 -N 0 -L 15 -i S,1,0.50 -R 3 --no-1mm-upfront --end-to-end --no-unal --mp 2 --np 10 --rdg 10 --rfg 10 --score-min L,-6,0 -x Egrandis_297_v2.0.softmasked --un mapping/${{base}}_no_mapped_mm3.fq -U mapping/${{base}}_no_mapped_mm2.fq -S mapping/${{base}}_mm3.sam
-        done
-
-        """
-
-rule extract_sing_mapping_to_counts:
+rule sort_unique_alignments:
     input:
-        expand("mapping/{fastq}{sam_samples}.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
+        "mapping/{alignment}.sam"
     output:
-        expand("mapping/{fastq}{sam_samples}.single_map.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
+        "mapping/{alignment}.single_map.bam"
+    threads: CORES
+    log: "logs/sort_unique_alignments/{alignment}.log"
+    conda: "environment.yaml"
     shell:
-        """
-            for sample in `ls mapping/*.sam`
-            do
-            base=$(basename $sample \".sam\")
+        "exec 2> {log:q}; "
+        "samtools view -u -F 0x904 -e '!exists([XS])' {input:q} | "
+        "samtools sort -@ {threads} -o {output:q} -"
 
-            samtools view -h mapping/${{base}}.sam | grep -v \"XS:i:\" > mapping/${{base}}.single_map.sam
-            done
 
-        """
-
-rule sam_to_bam_to_counts:
+rule merge_bam:
     input:
-        expand("mapping/{fastq}{sam_samples}.single_map.sam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
+        expand("mapping/{name}.single_map.bam", name=MAPPING["sam"])
     output:
-        expand("mapping/{fastq}{sam_samples}.single_map.bam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
+        POOL_BAM
+    threads: CORES
+    log: "logs/merge_bam.log"
+    conda: "environment.yaml"
     shell:
-        """
+        "exec 2> {log:q}; "
+        "samtools merge -@ {threads} -f {output:q} {input:q}"
 
-            for sample in `ls mapping/*single_map.sam`
-            do
-            base=$(basename $sample \".sam\")
-            samtools view -b mapping/${{base}}.sam > mapping/${{base}}.bam
-            samtools sort mapping/${{base}}.bam > mapping/tmp.bam
-            mv mapping/tmp.bam mapping/${{base}}.bam
-            done
-
-        """
 
 rule merge_bam_to_counts:
     input:
-        expand("mapping/{fastq}{sam_samples}.single_map.bam", fastq=config["fastq"], sam_samples=config["mapping"]["sam_samples"])
+        expand("mapping/{{sample}}{suffix}.single_map.bam", suffix=MAPPING["sam_samples"])
     output:
-        expand("mapping/{fastq}_combined.bam", fastq=config["fastq"])
+        BAM
+    threads: CORES
+    log: "logs/merge_bam_to_counts/{sample}.log"
+    conda: "environment.yaml"
     shell:
+        "exec 2> {log:q}; "
+        "samtools merge -@ {threads} -f {output:q} {input:q}"
+
+
+rule bam_to_bed:
+    input:
+        POOL_BAM
+    output:
+        READ_BED
+    log: "logs/bam_to_bed.log"
+    conda: "environment.yaml"
+    shell:
+        "exec 2> {log:q}; "
+        r"""bedtools bamtobed -i {input:q} | awk 'BEGIN{{OFS="\t"}} {{$4="read_"$4; print}}' > {output:q}"""
+
+
+# Use the mapping reference for both clustering and the downstream site lookup.
+rule find_methylation_site_position_part2:
+    input:
+        reference=config["reference_genome"],
+        enzymes=config["find_methylation_site_position_inputs_p2"][0],
+        io="workflow_io.R"
+    output:
+        sites=SITES,
+        mspi=MSPI_SITES
+    log: "logs/restriction_sites.log"
+    conda: "environment.yaml"
+    script:
+        "restriction_sites_search.R"
+
+
+rule sample_site_definition:
+    input:
+        reads=READ_BED,
+        sites=SITES
+    output:
+        CLUSTERS
+    log: "logs/sample_site_definition.log"
+    conda: "environment.yaml"
+    shell:
+        r"""
+        exec 2> {log:q}
+        # The two palindromes occur at the same coordinates on both strands.
+        awk 'BEGIN{{OFS="\t"}} {{print; $6="-"; print}}' {input.sites:q} |
+            LC_ALL=C sort -k1,1 -k2,2n -k3,3n - {input.reads:q} |
+            bedtools cluster -d -1 -s -i - > {output:q}
         """
 
-            for sample in `ls mapping/*_mm0.single_map.bam`
-            do
-            base=$(basename $sample "_mm0.single_map.bam")
 
-            samtools merge -f mapping/${{base}}_combined.bam mapping/${{base}}_mm0.single_map.bam mapping/${{base}}_mm1.single_map.bam mapping/${{base}}_mm2.single_map.bam mapping/${{base}}_mm3.single_map.bam
-
-            samtools sort mapping/${{base}}_combined.bam > tmp.bam
-            mv tmp.bam mapping/${{base}}_combined.bam
-
-            done
-
+rule find_unique_pos:
+    input:
+        clusters=CLUSTERS,
+        program="find_unique_positions.py"
+    output:
+        good=f"multiple_bed/{WITH_PST}",
+        inferred=f"multiple_bed/{WITHOUT_PST}",
+        bed=TAG_BED
+    log: "logs/find_unique_pos.log"
+    conda: "environment.yaml"
+    shell:
+        r"""
+        exec 2> {log:q}
+        python {input.program:q} {input.clusters:q} {output.good:q} {output.inferred:q}
+        LC_ALL=C sort -k1,1 -k2,2n -k3,3n {output.good:q} {output.inferred:q} |
+            bedtools cluster -d -1 -s -i - |
+            LC_ALL=C sort -k1,1 -k2,2n -k3,3n |
+            awk 'BEGIN{{OFS="\t"}} {{print $1,$2,$3,"MS-DArT_site_"NR,$5,$6,$8}}' > {output.bed:q}
         """
+
 
 rule featureCounts_input:
     input:
-        expand("bed_files/{find_unique_pos}", find_unique_pos=config["find_unique_pos"])[2]
+        TAG_BED
     output:
-        expand("bed_files/{find_unique_pos}", find_unique_pos=config["featurecounts"])[0]
+        SAF
+    log: "logs/featureCounts_input.log"
+    conda: "environment.yaml"
     shell:
+        r"""
+        exec 2> {log:q}
+        awk 'BEGIN{{OFS="\t"; print "GeneID","Chr","Start","End","Strand"}}
+             {{print $4,$1,$2+1,$3,$6}}' {input:q} > {output:q}
         """
-        awk 'BEGIN{{OFS="\t"}}; {{print $4,$1,$2,$3,$6}}' {input[0]} > {output[0]}
-        """
+
 
 rule featureCounts:
     input:
-        expand("bed_files/{find_unique_pos}", find_unique_pos=config["featurecounts"])[0],
-        expand("{names_correspondence}", names_correspondence=config["names_correspondence"]),
-        expand("mapping/{fastq}_combined.bam", fastq=config["fastq"])
+        annotation=SAF,
+        bams=expand(BAM, sample=SAMPLES)
     output:
-        expand("counts/{find_unique_pos}.tst", find_unique_pos=config["featurecounts"])[1]
+        counts=RAW,
+        summary=f"{RAW}.summary"
+    threads: min(CORES, 16)
+    log: "logs/featureCounts.log"
+    conda: "environment.yaml"
     shell:
+        r"""
+        exec 2> {log:q}
+        if [ "$(wc -l < {input.annotation:q})" -le 1 ]; then
+            echo "No countable tags. Check read mapping, reference and restriction sites." >&2
+            exit 1
+        fi
+        featureCounts -f -F SAF -s 1 -T {threads} -O -a {input.annotation:q} -o {output.counts:q} {input.bams:q}
         """
-        #rm mapping/*.sam
-        #rm mapping/*single_map.sam
 
-        declare -a list_of_bams
-        list_of_bams=({input})
-        list_of_bams="${{list_of_bams[@]:2}}"
-
-        featureCounts -f -F SAF -R CORE -s 1 -T 12 -O -a {input[0]} -o {output[0]} $list_of_bams
-
-        sed '1d' {output[0]} > tmp_counts
-        mv tmp_counts {output[0]}
-
-        while IFS=',' read bam_name sample_name
-        do
-        echo "sed -i 's|$bam_name|$sample_name|g' {output[0]}" >> rename.sh
-        done < {input[1]}
-
-        bash rename.sh
-
-        rm rename.sh
-        """
 
 rule counts_correction:
     input:
-        expand("bed_files/{find_unique_pos}", find_unique_pos=config["find_unique_pos"])[2],
-        expand("counts/{find_unique_pos}.tst", find_unique_pos=config["featurecounts"])[1]
+        bed=TAG_BED,
+        counts=RAW,
+        labels=config["names_correspondence"],
+        io="workflow_io.R"
     output:
-        expand("bed_files/{counts_correction}", counts_correction=config["counts_correction"])[0],
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1]
+        bed=FIXED_BED,
+        counts=FIXED_COUNTS
+    log: "logs/counts_correction.log"
+    conda: "environment.yaml"
+    script:
+        "counts_correction.R"
+
+
+rule marks_with_msp_bigger_than_0:
+    input:
+        counts=FIXED_COUNTS,
+        io="workflow_io.R"
+    output:
+        POSITIVE
+    log: "logs/marks_with_msp_bigger_than_0.log"
+    conda: "environment.yaml"
+    script:
+        "marks_with_msp_bigger_than_0.R"
+
+
+rule determines_sampled_site_position:
+    input:
+        bed=FIXED_BED,
+        sites=SITES,
+        counts=FIXED_COUNTS,
+        io="workflow_io.R"
+    output:
+        fragments=FRAGMENTS,
+        targets=f"{TARGETS}.bed",
+        counts=f"{COUNTS}.csv"
+    log: "logs/sampled_site_position.log"
+    conda: "environment.yaml"
+    script:
+        "marks_closest_restriction_site_search.R"
+
+
+rule detemines_sampled_site_position_part_2:
+    input:
+        f"{TARGETS}.bed"
+    output:
+        table=f"{TARGETS}_merged.tst",
+        bed=MERGED
+    log: "logs/detemines_sampled_site_position_part_2.log"
+    conda: "environment.yaml"
     shell:
-        "Rscript counts_correction.R --out1 {output[0]} --out2 {output[1]} {input[0]} {input[1]};"
+        r"""
+        exec 2> {log:q}
+        if [ -s {input:q} ]; then
+            bedtools merge -d -1 -s -c 6,2,3,4 -o distinct,collapse,collapse,collapse \
+                -delim '|' -i {input:q} > {output.table:q}
+        else
+            : > {output.table:q}
+        fi
+        awk 'BEGIN{{OFS="\t"}} {{print $1,$2,$3,$7,0,$4}}' {output.table:q} > {output.bed:q}
+        """
+
+
+rule intersect_marks:
+    input:
+        positive=POSITIVE,
+        counts=f"{COUNTS}.csv",
+        io="workflow_io.R"
+    params:
+        tissues=TISSUES
+    output:
+        intersection=INTERSECTION,
+        tested="tested_sites_to_methylation.txt"
+    log: "logs/intersect_marks.log"
+    conda: "environment.yaml"
+    script:
+        "intersect_marks.R"
+
+
+def model_parameters(model):
+    return dict(tissues=TISSUES, min_msp=model["min_msp"], fdr=model["fdr"],
+                log_fold_change=model["log_fold_change"])
+
+
+MODEL_INPUTS = dict(intersection=INTERSECTION, counts=f"{COUNTS}.csv",
+                    io="workflow_io.R", models="study_models.R")
+
+
+rule edgeR_with_DArTCounts:
+    input:
+        **MODEL_INPUTS
+    params:
+        **model_parameters(EDGE)
+    output:
+        stats=f"{EDGE_PREFIX}_DE_stats.txt",
+        marks=f"{EDGE_PREFIX}_DE_marks.txt",
+        eligible=f"{EDGE_PREFIX}_eligible.txt",
+        dispersions=f"{EDGE_PREFIX}_dispersions.txt",
+        passed=expand("{group}_msp_bigger_than_threshold.txt", group=GROUPS)
+    log: "logs/edgeR_with_DArTCounts.log"
+    conda: "environment.yaml"
+    script:
+        "edgeR_with_DArTCounts.R"
+
+
+rule DEseq2_with_DArTCounts:
+    input:
+        **MODEL_INPUTS
+    params:
+        **model_parameters(DESEQ)
+    output:
+        stats=f"{DESEQ_PREFIX}_DE_stats.txt",
+        marks=f"{DESEQ_PREFIX}_DE_marks.txt",
+        eligible=f"{DESEQ_PREFIX}_eligible.txt",
+        passed=expand("DEseq2_results/{group}_msp_bigger_than_threshold.txt", group=GROUPS)
+    log: "logs/DEseq2_with_DArTCounts.log"
+    conda: "environment.yaml"
+    script:
+        "deseq2_with_DArTCounts.R"
+
+
+rule edger_vs_deseq:
+    input:
+        edge=f"{EDGE_PREFIX}_DE_marks.txt",
+        deseq=f"{DESEQ_PREFIX}_DE_marks.txt",
+        sites=MERGED,
+        io="workflow_io.R"
+    output:
+        fragments=CONSENSUS[0],
+        sites=CONSENSUS[1],
+        plot=f"images/{CONSENSUS[2]}"
+    log: "logs/edger_vs_deseq.log"
+    conda: "environment.yaml"
+    script:
+        "edger_vs_deseq2.R"
+
+
+rule make_bed_methylated_sites:
+    input:
+        sites=MERGED,
+        consensus=CONSENSUS[1],
+        io="workflow_io.R"
+    output:
+        FINAL
+    log: "logs/make_bed_methylated_sites.log"
+    conda: "environment.yaml"
+    script:
+        "make_bed_methylated_sites.R"
+
+
+rule bs_binomial_test:
+    input:
+        bed=config["bissulfite_bb"][0] + ".bed",
+        io="workflow_io.R",
+        functions="wgbs.R"
+    output:
+        CPG
+    log: "logs/bs_binomial_test.log"
+    conda: "environment.yaml"
+    script:
+        "binomial_teste.R"
+
+
+rule recover_restriction_sites:
+    input:
+        sites=MERGED,
+        io="workflow_io.R"
+    output:
+        VALIDATION[0] + ".bed"
+    log: "logs/recover_restriction_sites.log"
+    conda: "environment.yaml"
+    script:
+        "recover_the_restriction_site_of_each_dart_site.R"
+
+
+rule ms_dart_seq_validation:
+    input:
+        sites=VALIDATION[0] + ".bed",
+        cpg=CPG,
+        consensus=CONSENSUS[1],
+        io="workflow_io.R",
+        functions="wgbs.R"
+    output:
+        details=f"msdart_validation/{VALIDATION[1]}.tst",
+        summary=f"msdart_validation/{VALIDATION[2]}.tst"
+    log: "logs/ms_dart_seq_validation.log"
+    conda: "environment.yaml"
+    script:
+        "cpgs_validation.R"
+
+
+rule PCAs:
+    input:
+        counts=f"{COUNTS}.csv",
+        intersection=INTERSECTION,
+        consensus=CONSENSUS[0],
+        io="workflow_io.R"
+    params:
+        tissues=TISSUES
+    output:
+        expand("images/PCAs/{name}", name=config["outputs_pcas"])
+    log: "logs/PCAs.log"
+    conda: "environment.yaml"
+    script:
+        "pacs.R"
+
 
 rule ALFA:
     input:
@@ -437,57 +589,6 @@ rule ALFA:
         alfa -g ./Egrandis --bam mapping/916197_combined.bam Adult_leaves_rep1-mspI mapping/916199_combined.bam Adult_leaves_rep2-mspI mapping/916201_combined.bam Adult_leaves_rep3-mspI mapping/916198_combined.bam Juvenile_leaves_rep1-mspI mapping/916200_combined.bam Juvenile_leaves_rep2-mspI mapping/916202_combined.bam Juvenile_leaves_rep3-mspI mapping/916203_combined.bam Xylem_rep1-mspI mapping/916204_combined.bam Xylem_rep2-mspI mapping/916205_combined.bam Xylem_rep3-mspI mapping/915871_combined.bam Adult_leaves_rep1-pstII mapping/915800_combined.bam Adult_leaves_rep2-pstII mapping/915824_combined.bam Adult_leaves_rep3-pstII mapping/915882_combined.bam Juvenile_leaves_rep1-pstII mapping/915812_combined.bam Juvenile_leaves_rep2-pstII mapping/915836_combined.bam Juvenile_leaves_rep3-pstII mapping/915883_combined.bam Xylem_rep1-pstII mapping/915848_combined.bam Xylem_rep2-pstII mapping/915860_combined.bam Xylem_rep3-pstII --svg plots_samples -p 7
         """
 
-rule marks_with_msp_bigger_than_0:
-    input:
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1]
-    output:
-        expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"])
-    shell:
-        "Rscript marks_with_msp_bigger_than_0.R --out1 {output[0]} {input[0]}"
-
-rule find_methylation_site_position_part1:
-    input:
-        expand("{met_site_input}", met_site_input=config["find_methylation_site_position_inputs_p1"])
-    output:
-    shell:
-        "R CMD INSTALL {input[0]};"
-
-rule find_methylation_site_position_part2:
-    input:
-        expand("{met_site_input}", met_site_input=config["find_methylation_site_position_inputs_p2"])
-    output:
-        expand("restriction_sites/{met_site_output}.bed", met_site_output=config["find_methylation_site_position_outputs_p2"])[0],
-        expand("restriction_sites/{met_site_output}.bed", met_site_output=config["find_methylation_site_position_outputs_p2"])[1]
-    shell:
-        "Rscript restriction_sites_search.R --genome BSgenome.Egrandis.JGI.297 --out1 {output[0]} --out2 {output[1]} {input[0]}"
-
-rule determines_sampled_site_position:
-    input:
-        expand("bed_files/{counts_correction}", counts_correction=config["counts_correction"])[0],
-        expand("restriction_sites/{met_site_output}.bed", met_site_output=config["find_methylation_site_position_outputs_p2"])[0],
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1]
-    output:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}.bed", methylatio_site_output=config["detemines_sampled_site_position"])[0],
-        expand("position_of_the_sampled_sites/{methylatio_site_output}.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1],
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["detemines_sampled_site_position"])[2]
-    shell:
-        "Rscript marks_closest_restriction_site_search.R --out1 {output[0]} --out2 {output[1]} --out3 {output[2]} {input[0]} {input[1]} {input[2]}"
-
-rule detemines_sampled_site_position_part_2:
-    input:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1]
-    output:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.tst", methylatio_site_output=config["detemines_sampled_site_position"])[1],
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1]
-    shell:
-        """
-
-        bedtools merge -d -1 -s -c 6,2,3,4 -o distinct,collapse,collapse,collapse -delim '|' -i {input[0]} > {output[0]}
-
-        awk 'BEGIN{{OFS=\"\t\"}}; {{print $1,$2,$3,$7,0,$4}}' {output[0]} > tempfile & mv tempfile {output[1]}
-
-        """
-
 rule fragments_analysis:
     input:
         expand("restriction_sites/{met_site_output}.bed", met_site_output=config["find_methylation_site_position_outputs_p2"])[0],
@@ -507,21 +608,6 @@ rule distribution_of_the_selected_marks:
     shell:
         "Rscript marks_dist_chr_plot.R --out1 {output[0]} {input[0]}"
 
-rule intersect_marks:
-    input:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1],
-        expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"])
-    params:
-        names=expand("{intersect_params}", intersect_params=config["clones_names"]),
-        tissue=expand("{intersect_params}", intersect_params=config["tissues_g4"]),
-        enzyme=expand("{intersect_params}", intersect_params=config["enzymes"]),
-        prefix=expand("{intersect_params}", intersect_params=config["intersect_marks_params"]["prefix"]),
-        grupos_intersect=expand("true_sites/{output_bigger_than_0}.txt", output_bigger_than_0=config["marks_with_msp_outputs"])
-    output:
-        expand("{intersect_params}_intersect_marks.txt", intersect_params=config["intersect_marks_params"]["prefix"])
-    script:
-        "intersect_marks.R"
-
 rule distribution_of_the_marks_in_intersection:
     input:
         expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1],
@@ -530,72 +616,6 @@ rule distribution_of_the_marks_in_intersection:
         expand("images/sites_distribution/{dist_graph}", dist_graph=config["dist_graph"])[1]
     script:
         "intersect_marks_dist_chr_plot.R"
-
-rule edgeR_with_DArTCounts:
-    input:
-        expand("{intersect_params}_intersect_marks.txt", intersect_params=config["intersect_marks_params"]["prefix"]),
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["detemines_sampled_site_position"])[2],
-    params:
-        groups=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["groups"]),
-        prefix=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["prefix"]),
-        genotypes=expand("{edgeR_params}", edgeR_params=config["clones_names"]),
-        tissues=expand("{edgeR_params}", edgeR_params=config["tissues_g4"]),
-        sep_into=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["sep_into"]),
-        subset_model=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["subset_model"]),
-        no_bio_rep=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["no_bio_rep"]),
-        dispersion=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["dispersion"]),
-        min_msp=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["min_msp"]),
-        fdr=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["fdr"]),
-        log_fold_change=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["log_fold_change"]),
-        filtration_mode=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["filter"]),
-        number_of_tec_rep=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["number_of_tec_rep"]),
-        samples_with_tec_reps=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["samples_with_tec_reps"]),
-        samples_without_rep=expand("{edgeR_params}", edgeR_params=config["edgeR_with_DArTCounts_params"]["samples_without_rep"])
-    output:
-        expand("{prefix_edgeR}{groups}_DE_stats.txt", prefix_edgeR=config["edgeR_with_DArTCounts_params"]["prefix"], groups=config["edgeR_with_DArTCounts_params"]["groups"]),
-        expand("{prefix_edgeR}{groups}_DE_marks.txt", prefix_edgeR=config["edgeR_with_DArTCounts_params"]["prefix"], groups=config["edgeR_with_DArTCounts_params"]["groups"]),
-        expand("{prefix_edgeR}{groups}_dispersions.txt", prefix_edgeR=config["edgeR_with_DArTCounts_params"]["prefix"], groups=config["edgeR_with_DArTCounts_params"]["groups"]),
-        expand("BRASUZ1_{tissue}_msp_bigger_than_threshold.txt", tissue=config["tissues_g4"])
-    script:
-        "edgeR_with_DArTCounts.R"
-
-rule DEseq2_with_DArTCounts:
-    input:
-        expand("{intersect_params}_intersect_marks.txt", intersect_params=config["intersect_marks_params"]["prefix"]),
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["detemines_sampled_site_position"])[2]
-    params:
-        groups=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["groups"]),
-        prefix=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["prefix"]),
-        genotypes=expand("{deseq_params}", deseq_params=config["clones_names"]),
-        tissues=expand("{deseq_params}", deseq_params=config["tissues_g4"]),
-        sep_into=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["sep_into"]),
-        subset_model=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["subset_model"]),
-        no_bio_rep=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["no_bio_rep"]),
-        dispersion=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["dispersion"]),
-        min_msp=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["min_msp"]),
-        fdr=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["fdr"]),
-        log_fold_change=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["log_fold_change"]),
-        filtration_mode=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["filter"]),
-        number_of_tec_rep=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["number_of_tec_rep"]),
-        samples_with_tec_reps=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["samples_with_tec_reps"]),
-        samples_without_rep=expand("{deseq_params}", deseq_params=config["DEseq2_with_DArTCounts_params"]["samples_without_rep"])
-    output:
-        expand("{prefix_deseq}{groups}_DE_stats.txt", prefix_deseq=config["DEseq2_with_DArTCounts_params"]["prefix"], groups=config["DEseq2_with_DArTCounts_params"]["groups"]),
-        expand("{prefix_deseq}{groups}_DE_marks.txt", prefix_deseq=config["DEseq2_with_DArTCounts_params"]["prefix"], groups=config["DEseq2_with_DArTCounts_params"]["groups"])
-    script:
-        "deseq2_with_DArTCounts.R"
-
-rule edger_vs_deseq:
-    input:
-        expand("{prefix_edgeR}{groups}_DE_marks.txt", prefix_edgeR=config["edgeR_with_DArTCounts_params"]["prefix"], groups=config["edgeR_with_DArTCounts_params"]["groups"]),
-        expand("{prefix_deseq}{groups}_DE_marks.txt", prefix_deseq=config["DEseq2_with_DArTCounts_params"]["prefix"], groups=config["DEseq2_with_DArTCounts_params"]["groups"]),
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1]
-    output:
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[0],
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1],
-        expand("images/edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[2]
-    script:
-        "edger_vs_deseq2.R"
 
 rule counts_larger_than_threshold:
     input:
@@ -621,15 +641,6 @@ rule reproducibility_plot:
         prefix=expand("{reproducibility_plot_name}", reproducibility_plot_name=config["reproducibility_plot_name"])[1]
     shell:
         "Rscript reproducibility.R --output {output[0]} --correlation_output {params.prefix} {input[0]} {input[1]} {input[2]}"
-
-rule make_bed_methylated_sites:
-    input:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1],
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1]
-    output:
-        expand("methylated_sites/{make_bed_methylated_sites}", make_bed_methylated_sites=config["make_bed_methylated_sites"])
-    script:
-        "make_bed_methylated_sites.R"
 
 rule genomic_context:
     input:
@@ -741,16 +752,6 @@ rule transposons_plots:
     script:
         "transposons_plots.R"
 
-rule PCAs:
-    input:
-        expand("{methylatio_site_output}.csv", methylatio_site_output=config["detemines_sampled_site_position"])[2],
-        expand("{intersect_params}_intersect_marks.txt", intersect_params=config["intersect_marks_params"]["prefix"]),
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[0]
-    output:
-        expand("images/PCAs/{outputs_pcas}", outputs_pcas=config["outputs_pcas"])
-    script:
-        "pcas.R"
-
 rule venn_plots:
     input:
         expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1],
@@ -847,7 +848,7 @@ rule annotation_search:
         expand("{p4_out1}", p4_out1=config["p4_out1"])[0],
         expand("{p4_out4}", p4_out4=config["p4_out4"])[0],
         expand("annotation/biomart_blast2go/{annotation_table_output}", annotation_table_output=config["make_annotation_table"]["annotation_table_output"])[1],
-        expand("{necessary_files}", necessary_files=config["necessary_files"])[2]
+        config["genome_annotation_file"]
     params:
         sufix_g4=config["annotation_search_params"]["sufix_g4"],
         list_by=config["annotation_search_params"]["list_by"],
@@ -888,7 +889,7 @@ rule annotation_search_venn_sub:
     input:
         expand("annotation/biomart_blast2go/{annotation_table_output}", annotation_table_output=config["make_annotation_table"]["annotation_table_output"])[1],
         expand("venn_files/{outputs_venn}_genes.tst", outputs_venn=config["venn_plots"]["outputs"])[6:16],
-        expand("{necessary_files}", necessary_files=config["necessary_files"])[2]
+        config["genome_annotation_file"]
     params:
         sufix_g4=config["annotation_search_params"]["sufix_g4"],
         list_by=config["annotation_search_params"]["list_by"],
@@ -980,30 +981,3 @@ rule genes_with_GBM:
     shell:
         "echo genes_with_GBM;"
         "Rscript genes_with_GBM.R {input[0]} {input[1]} {input[2]} {input[3]} {input[4]} {input[5]} {input[6]} {input[7]}"
-
-rule bs_binomial_test:
-    input:
-        expand("{bissulfite_bb}.bed", bissulfite_bb=config["bissulfite_bb"])
-    output:
-        expand("bs_seq_files/{bs_binomial_test}.bed", bs_binomial_test=config["bs_binomial_test"])
-    script:
-        "binomial_teste.R"
-
-rule ms_dart_seq_validation:
-    input:
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1],
-        expand("bs_seq_files/{bs_binomial_test}.bed", bs_binomial_test=config["bs_binomial_test"]),
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1]
-    params:
-        cpgs_validation_methy_info_CpG=expand("{cpgs_validation_methy_info_CpG}", cpgs_validation_methy_info_CpG=config["cpgs_validation"])
-    output:
-        expand("{ms_dart_seq_validation}.bed", ms_dart_seq_validation=config["ms_dart_seq_validation"])[0],
-        expand("msdart_validation/{ms_dart_seq_validation}.tst", ms_dart_seq_validation=config["ms_dart_seq_validation"])[1:3]
-    shell:
-        "Rscript recover_the_restriction_site_of_each_dart_site.R --out1 {output[0]} {input[0]};"
-        "mkdir temp;"
-        "cat {output[0]} {input[1]} > temp/clusters_dart_bs_cpgs.bed;"
-        "bedtools sort -i temp/clusters_dart_bs_cpgs.bed > temp/clusters_dart_bs_cpgs_sorted.bed;"
-        "clusterBed -d -1 -i temp/clusters_dart_bs_cpgs_sorted.bed > temp/msdart_bsseq_CpG_clusters.bed;"
-        "Rscript cpgs_validation.R --cpg_file {params.cpgs_validation_methy_info_CpG} --out1 {output[1]} --out2 {output[2]} temp/msdart_bsseq_CpG_clusters.bed {input[2]};"
-        "rm -r temp/"
