@@ -1,10 +1,31 @@
-# MS-DArT-seq: A cost-effective approach to DNA methylation detection by Methyl Sensitive DArT sequencing.
+# MS-DArT-seq
 
-This repository contains the analytical code necessary to reproduce the results described in the paper: "A cost-effective approach to DNA methylation detection by Methyl Sensitive DArT sequencing."
+> [!WARNING]
+> **This code has changed since publication.**
+>
+> All updates in this maintenance revision are based on an AI-assisted review. Treat the revised code and its results with caution. Validate them independently before scientific use. Corrections to coordinates, counts, consensus calls and WGBS validation can change results. Testing used synthetic data only. The published results have not been revalidated.
+>
+> **For the original code as published**, use [commit `b95089170a664c9a992655c8e546f441cbff1fdc`](https://github.com/wendelljpereira/ms-dart-seq/tree/b95089170a664c9a992655c8e546f441cbff1fdc) and the software versions listed below.
 
-The datasets necessary to reproduce the results can be find in figshare: https://doi.org/10.6084/m9.figshare.10305431
+## Reproduce the published analysis
 
-## List of softwares, and their versions, used to generate the results described in the paper:
+The [PLOS ONE article](https://doi.org/10.1371/journal.pone.0233800) was published on June 4, 2020. It links to this repository without specifying a commit. The November 18, 2019 snapshot above was the latest commit at publication. It preserves the files available then. The precise run environment and inputs still matter.
+
+Use a separate checkout for that version so generated files from the two workflows stay separate.
+
+```sh
+git clone https://github.com/wendelljpereira/ms-dart-seq.git ms-dart-seq-published
+cd ms-dart-seq-published
+git switch --detach b95089170a664c9a992655c8e546f441cbff1fdc
+```
+
+[Study data on Figshare](https://doi.org/10.6084/m9.figshare.10305431) · [Download the publication snapshot as a ZIP](https://github.com/wendelljpereira/ms-dart-seq/archive/b95089170a664c9a992655c8e546f441cbff1fdc.zip)
+
+## Run the maintained workflow
+
+See the [maintenance guide](MAINTENANCE.md) for inputs, commands, changes that can affect results, synthetic regression tests and limitations. Record the commit, inputs, configuration and installed versions for any new analysis.
+
+## Software used for the published analysis
 
 * [R](https://cran.r-project.org/) : **3.5.1**  
 * [trimmomatic](http://www.usadellab.org/cms/?page=trimmomatic) : **0.36**  
@@ -14,7 +35,7 @@ The datasets necessary to reproduce the results can be find in figshare: https:/
 * [subread](http://subread.sourceforge.net/) : **1.6.2**  
 * [fastqc](https://www.bioinformatics.babraham.ac.uk/projects/fastqc/) : **0.11.4**  
 
-## List of R packages, and their versions, used to generate the results described in the paper:
+## R packages used for the published analysis
 
 * [alluvial](https://cran.r-project.org/web/packages/alluvial/index.html): **0.1.2**  
 * [berryFunctions](https://cran.r-project.org/web/packages/berryFunctions/index.html): **1.18.2**  
@@ -50,4 +71,4 @@ The datasets necessary to reproduce the results can be find in figshare: https:/
 * [GenomicRanges](https://bioconductor.org/packages/release/bioc/html/GenomicRanges.html): **1.34.0**  
 * [ggbio](https://bioconductor.org/packages/release/bioc/html/ggbio.html): **1.30.0**  
 * [Gviz](https://bioconductor.org/packages/release/bioc/html/Gviz.html): **1.26.5**  
-* [rtracklayer](https://bioconductor.org/packages/release/bioc/html/rtracklayer.html): **1.42.2**  
+* [rtracklayer](https://bioconductor.org/packages/release/bioc/html/rtracklayer.html): **1.42.2**
