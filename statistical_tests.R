@@ -1,4 +1,4 @@
-"Usage: statistical_tests.R (--out1 <O1>) (--out2 <O2>) (--out3 <O3>) (--out4 <O4>) <input1> <input2> <input3> <input4> <input5> <input6> <input7> <input8> <input9> <input10> <input11> <input12> <input13> <input14> <input15> <input16> <input17> <input18>
+"Usage: statistical_tests.R (--out1 <O1>) (--out2 <O2>) (--out3 <O3>) (--out4 <O4>) <input1> <input2> <input3> <input4> <input5> <input6> <input7> <input8> <input9> <input10> <input11> <input12> <input13> <input14> <input15> <input16> <input17> <input18> <input19>
 -h --help show this error message.
 <input1>  name1 name1
 <input2>  name2 name2
@@ -18,6 +18,7 @@
 <input16> name16  name16
 <input17> name17  name17
 <input18> name18  name18
+<input19> name19  name19
 --out1  name1 specify the name for the first output file
 --out2  name2 specify the name for the first output file
 --out3  name3 specify the name for the first output file
@@ -34,62 +35,8 @@ require(data.table)
 
 # retrieve the command-line arguments
 opts <- docopt(doc)
-save.image("statistical_tests.Rda")
 
-correct_sites <- function(sites_bed_file = sites_bed_file, data = data){
-
-    all_sites <- read.table(sites_bed_file, sep = "\t")
-    all_sites <- unique(as.character(all_sites[, 4]))
-
-    dup_sites <- all_sites[grep(pattern = "|", all_sites, fixed = T)]
-
-    dup_sites_names <- strsplit(x = dup_sites, split = "|", fixed = T)
-    dup_sites_names <- unique(c(do.call("rbind", dup_sites_names)))
-
-    new_data_corrected <- data.frame()
-    for (i in 1:ncol(data)){
-        new_data_elements <- data[i]
-        new_data_renamed_all <- data.frame()
-        for (j in 1:nrow(new_data_elements)){
-
-            if (as.character(new_data_elements[j, 1]) %in% dup_sites_names){
-
-                x <- grep(pattern = paste0("\\<", new_data_elements[j, 1], "\\|"), x = dup_sites)
-                y <- grep(pattern = paste0("\\|", new_data_elements[j, 1], "\\>"), x = dup_sites)
-
-                if (length(x) > 0){
-                    z <- x
-                }else if (length(y) > 0){
-                    z <- y
-                }else{
-                    print("Erro!")
-                }
-
-                new_data_renamed <- as.data.frame(dup_sites[z])
-                colnames(new_data_renamed) <- "new_data_renamed"
-                new_data_renamed_all <- rbind(new_data_renamed_all, new_data_renamed)
-
-            }else{
-                new_data_renamed <- as.data.frame(new_data_elements[j, 1])
-                colnames(new_data_renamed) <- "new_data_renamed"
-                new_data_renamed_all <- rbind(new_data_renamed_all,
-                                              new_data_renamed)
-            }
-
-        }
-        if (i == 1){
-            colnames(new_data_renamed_all) <- colnames(data)[i]
-            new_data_corrected <- as.data.frame(unique(new_data_renamed_all))
-
-        }else{
-            colnames(new_data_renamed_all) <- colnames(data)[i]
-            new_data_corrected <- cbindX(new_data_corrected,
-                                         as.data.frame(unique(new_data_renamed_all)))
-        }
-    }
-
-    return(new_data_corrected)
-}
+source("context_io.R")
 
 ###############################################################
 #### Tests the homogenety of the sampled sites distribution ####
@@ -177,12 +124,7 @@ cochran.qtest(methylation_status ~ tissue | MS_site, data = ms_table)
 
 ### genes ###
 
-all_genes <- read.table(opts$`<input8>`)[9]
-all_genes <- strsplit(as.character(all_genes[, 1]), "=")
-
-all_genes <- data.frame(matrix(unlist(all_genes),
-                               ncol = 3,
-                               byrow = T))[3]
+all_genes <- data.frame(gene = unique(gene_names(context_rows(opts$`<input8>`, 9L)$V9)))
 
 methyl_genes <- read.table(opts$`<input9>`,
                            header = T)
@@ -351,7 +293,7 @@ colnames(gene_class_matrix) <- c("Adult leaves", "Juvenile leaves", "Xylem")
 rownames(gene_class_matrix) <- gene_class[, 1]
 
 # Selects the specific classes
-gene_class_matrix <- gene_class_matrix[-c(2, 3, 10, 11), ]
+gene_class_matrix <- gene_class_matrix[!rownames(gene_class_matrix) %in% c("Gene", "TEs", "Intergenic", "Unknown"), , drop = FALSE]
 
 # Chi.test
 (results_gene_class <- chisq.test(gene_class_matrix, correct = F))
@@ -381,11 +323,11 @@ dev.off()
 ######################################################################
 
 # Closests gene of each mark
-all_genes_meth <- read.table("distance_to_genes_and_TEs/distance_to_genes_features.txt", colClasses = "character")
+all_genes_meth <- read.table(opts$`<input16>`, colClasses = "character")
 all_genes_meth$V16 <- as.numeric(all_genes_meth$V16)
 
 # Closests TE of each mark
-all_transposons_meth <- read.table("distance_to_genes_and_TEs/distance_to_transposons_features.txt",
+all_transposons_meth <- read.table(opts$`<input17>`,
                               sep = "\t",
                               colClasses = "character")
 
@@ -420,13 +362,13 @@ colnames(features_10kb_meth) <- c("type", "feature", "mark", "distance", "groups
 features_10kb_meth$groups <- as.factor(features_10kb_meth$groups)
 
 # Closest gene of each marks
-all_genes <- read.table("distance_to_genes_and_TEs/mspI_distance_to_genes_features.tst",
+all_genes <- read.table(opts$`<input18>`,
                         colClasses = "character",
                         sep = "\t")
 all_genes$V16 <- as.numeric(all_genes$V16)
 
 # Closest TEs of each marks
-all_transposons <- read.table("distance_to_genes_and_TEs/mspI_distance_to_transposons_features.tst",
+all_transposons <- read.table(opts$`<input19>`,
                               sep = "\t",
                               colClasses = "character")
 all_transposons$V13 <- as.numeric(all_transposons$V13)
@@ -506,7 +448,7 @@ rownames(gene_class_matrix) <- c("0.001-1 kb",
 (results_gene_class <- chisq.test(gene_class_matrix, correct = F))
 
 # Plots the residuals
-svg("images/association_plots/association_plot_mspI_vicinity_genes.svg",
+svg(opts$O3,
     width = 8,
     height = 8,
     pointsize = 12)
@@ -553,7 +495,7 @@ rownames(tes_class_matrix) <- c("0.001-1 kb",
 (results_tes_class <- chisq.test(tes_class_matrix, correct = F))
 
 # Plots the residuals
-svg("images/association_plots/association_plot_mspI_vicinity_tes.svg",
+svg(opts$O4,
     width = 8,
     height = 8,
     pointsize = 12)

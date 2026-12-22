@@ -4,65 +4,11 @@ require(Gviz)
 require(rtracklayer)
 require(gdata)
 
-correct_sites <- function(sites_bed_file = sites_bed_file, data = data){
+source("context_io.R")
 
-    all_sites <- read.table(sites_bed_file, sep = "\t")
-    all_sites <- unique(as.character(all_sites[, 4]))
-
-    dup_sites <- all_sites[grep(pattern = "|", all_sites, fixed = T)]
-
-    dup_sites_names <- strsplit(x = dup_sites, split = "|", fixed = T)
-    dup_sites_names <- unique(c(do.call("rbind", dup_sites_names)))
-
-    new_data_corrected <- data.frame()
-    for (i in 1:ncol(data)){
-        new_data_elements <- data[i]
-        new_data_renamed_all <- data.frame()
-        for (j in 1:nrow(new_data_elements)){
-
-            if (as.character(new_data_elements[j, 1]) %in% dup_sites_names){
-
-                x <- grep(pattern = paste0("\\<", new_data_elements[j, 1], "\\|"),
-                          x = dup_sites)
-                y <- grep(pattern = paste0("\\|", new_data_elements[j, 1], "\\>"),
-                          x = dup_sites)
-
-                if (length(x) > 0){
-                    z <- x
-                }else if (length(y) > 0){
-                    z <- y
-                }else{
-                    print("Erro!")
-                }
-
-                new_data_renamed <- as.data.frame(dup_sites[z])
-                colnames(new_data_renamed) <- "new_data_renamed"
-                new_data_renamed_all <- rbind(new_data_renamed_all,
-                                              new_data_renamed)
-            }else{
-                new_data_renamed <- as.data.frame(new_data_elements[j, 1])
-                colnames(new_data_renamed) <- "new_data_renamed"
-                new_data_renamed_all <- rbind(new_data_renamed_all,
-                                              new_data_renamed)
-            }
-
-        }
-        if (i == 1){
-            colnames(new_data_renamed_all) <- colnames(data)[i]
-            new_data_corrected <- as.data.frame(unique(new_data_renamed_all))
-
-        }else{
-            colnames(new_data_renamed_all) <- colnames(data)[i]
-            new_data_corrected <- cbindX(new_data_corrected,
-                                         as.data.frame(unique(new_data_renamed_all)))
-        }
-    }
-
-    return(new_data_corrected)
-}
-
-if (file.exists("file_to_plot")) file.remove("file_to_plot")
-if (file.exists("euk.txt")) file.remove("euk.txt")
+# Each plotting job owns its scratch files, even in a parallel run.
+plot_data_path <- tempfile()
+chromosomes_path <- tempfile(fileext = ".bed")
 
 #####################################
 # Creates the file in Grange format #
@@ -93,16 +39,16 @@ for (i in vezes) {
     result <- restrict(bed_merged, start = ini, end = fim)
     for (j in cromo) {
         atual <- paste("Chr", j, sep = "")
-        scor <- length(grep(atual, result))
+        scor <- sum(as.character(seqnames(result)) == atual)
         line <- paste(atual, ini, fim, "*", scor, sep = "\t")
-        write(line, file = "file_to_plot", append = TRUE)
+        write(line, file = plot_data_path, append = TRUE)
     }
 }
 
 ###############################
 # Creates the plot using Gviz #
 ###############################
-data2 <- read.table("file_to_plot", header = F)
+data2 <- read.table(plot_data_path, header = F)
 colnames(data2) <- c("chr", "start", "end", "strand", "score")
 bed2 <- with(data2, GRanges(chr, IRanges(start, end), strand, score))
 
@@ -143,17 +89,17 @@ len <- c(40297282,
 chr_file <- data.frame(chr, pos, len)
 
 write.table(chr_file,
-            "euk.txt",
+            chromosomes_path,
             col.names = F,
             row.names = F,
             quote = F,
             sep = "\t")
 
-chr <- import.bed("euk.txt")
+chr <- import.bed(chromosomes_path)
 ncols <- 3
 nrows <- 4
-grid.newpage()
 png(snakemake@output[[1]], width = 5000, height = 3000)
+grid.newpage()
 
 # Join the plots
 pushViewport(viewport(layout = grid.layout(nrows, ncols)))

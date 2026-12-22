@@ -9,14 +9,13 @@ id_part1.R -h | --help  show this message
 require(docopt)
 # retrieves the command-line arguments
 opts <- docopt(doc)
+source("context_io.R")
 
 # Reads the file with the genomic features information of the E. grandis genome
-marcas <- read.table(opts$`<input1>`, colClasses = "character")
+marcas <- context_rows(opts$`<input1>`)
 
 # Reads the sites that overlaps genes
-marcas_genes_int <- read.table(opts$`<input2>`,
-                               sep = "\t",
-                               colClasses = "character")
+marcas_genes_int <- context_rows(opts$`<input2>`)
 
 marcas_genes_int_names <- unique(marcas_genes_int$V4)
 marcas_em_genes <- marcas[marcas$V4 %in% marcas_genes_int_names, ]

@@ -337,7 +337,7 @@ anotation_search <- function(query = query,
     }
 }
 
-for (i in 2:(length(snakemake@input) - 1)){
+for (i in 1L + seq_along(snakemake@input[["subsets"]])) {
 
     anotation_search(query = paste(snakemake@input[[i]]),
                      annotation_file = snakemake@input[[1]],
@@ -367,7 +367,7 @@ for (i in 2:(length(snakemake@input) - 1)){
 #################################
 
 # Reads the list of genes from gff3 file
-genes_IDs <- read.table(snakemake@input[[length(snakemake@input)]],
+genes_IDs <- read.table(snakemake@input[["genome"]],
                         sep = "\t")
 
 col_gene_name <- snakemake@params[["col_gene_name"]]
@@ -406,7 +406,7 @@ plot_by <- snakemake@params[["plot_by"]]
 
 # Makes a list to use in "compareCluster" function. Each vector in the lista is a sample.
 file_genes_all <- data.frame()
-for (i in 2:(length(snakemake@input) - 1)){
+for (i in 1L + seq_along(snakemake@input[["subsets"]])) {
     genes_list <- read.table(snakemake@input[[i]], sep = "\t")
     colnames(genes_list) <- strsplit(paste(snakemake@input[[i]]), ".txt")
     if (i == 2){

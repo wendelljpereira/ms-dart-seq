@@ -11,78 +11,31 @@ require(docopt)
 # retrieve the command-line arguments
 opts <- docopt(doc)
 
-require(splitstackshape)
+source("context_io.R")
+genes <- context_rows(opts$`<input1>`)
+hits <- context_rows(opts$`<input2>`, 15L)
+exons <- genes[genes$V4 %in% hits$V4, , drop = FALSE]
+outside <- genes[!genes$V4 %in% hits$V4, , drop = FALSE]
 
-marks_in_genes <- read.table(opts$`<input1>`, colClasses = "character")
-marks_in_exons_feature <- read.table(opts$`<input2>`, colClasses = "character")
-
-marks_in_exons_feature_names <- unique(marks_in_exons_feature$V4)
-
-methylated_features_all <- data.frame()
-methylated_features_problems <- data.frame()
-
-for (i in marks_in_exons_feature_names){
-
-    target <- i
-    target_data <- marks_in_exons_feature[marks_in_exons_feature$V4 == target, ][15]
-    target_exon <- cSplit(indt = target_data,
-                          splitCols = c("V15"),
-                          sep = ";",
-                          type.convert = F)
-
-    target_exon <- cSplit(indt = target_exon,
-                          splitCols = c("V15_1"),
-                          sep = ".v2.0.",
-                          type.convert = F)
-
-    target_exon <- cSplit(indt = target_exon,
-                          splitCols = c("V15_1_1"),
-                          sep = "=",
-                          type.convert = F)
-
-    target_gene <- unique(substr(target_exon$V15_1_1_2, 0, 12))
-    target_exon <- unique(substr(target_exon$V15_1_2, 0, 12))
-
-    if (length(target_gene) == 1){
-
-        methylated_features <- cbind(marks_in_genes[marks_in_genes$V4 == i, ],
-                                     as.data.frame(target_gene),
-                                     paste(t(as.data.frame(target_exon)), sep = "", collapse = ";"))
-
-        colnames(methylated_features) <- c("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
-        methylated_features_all <- rbind(methylated_features_all, methylated_features)
-
-    }else{
-
-        methylated_features <- cbind(marks_in_genes[marks_in_genes$V4 == i, ],
-                                     as.data.frame(target_gene),
-                                     paste(t(as.data.frame(target_exon)), sep = "", collapse = ";"))
-
-        colnames(methylated_features) <- c("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
-        methylated_features_problems <- rbind(methylated_features_problems,
-                                              methylated_features)
-    }
+# The E. grandis v2 exon IDs start with the gene locus, followed by .v2.0.
+# Count genes once even when multiple transcript isoforms overlap the site.
+ids <- gff_attribute(hits$V15, "ID")
+if (anyNA(ids) || any(!grepl(".v2.0.", ids, fixed = TRUE))) {
+    stop("Expected E. grandis v2 exon IDs containing .v2.0. in GFF3 column 9.")
 }
+by_site <- split(ids, hits$V4)
+loci <- lapply(by_site[exons$V4], function(x) {
+    transcript <- sub("\\.v2\\.0\\..*$", "", x)
+    unique(sub("^(Eucgr\\.[^.]+)\\..*$", "\\1", transcript))
+})
+ambiguous <- lengths(loci) > 1L
+exons$V7 <- vapply(loci, paste, character(1), collapse = ";")
+exons$V8 <- vapply(by_site[exons$V4], function(x) {
+    paste(unique(sub("^.*\\.v2\\.0\\.", "", x)), collapse = ";")
+}, character(1))
 
-write.table(methylated_features_all,
-            paste(opts$O1),
-            col.names = F,
-            row.names = F,
-            quote = F,
-            sep = "\t")
-
-write.table(methylated_features_problems,
-            paste(opts$O2),
-            col.names = F,
-            row.names = F,
-            quote = F,
-            sep = "\t")
-
-marks_outside_exons <- marks_in_genes[!marks_in_genes$V4 %in% marks_in_exons_feature_names, ]
-
-write.table(marks_outside_exons,
-            paste(opts$O3),
-            col.names = F,
-            row.names = F,
-            quote = F,
-            sep = "\t")
+write.table(exons[!ambiguous, , drop = FALSE], opts$O1, col.names = FALSE,
+            row.names = FALSE, quote = FALSE, sep = "\t")
+write.table(exons[ambiguous, , drop = FALSE], opts$O2, col.names = FALSE,
+            row.names = FALSE, quote = FALSE, sep = "\t")
+write.table(outside, opts$O3, col.names = FALSE, row.names = FALSE, quote = FALSE, sep = "\t")

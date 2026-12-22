@@ -9,13 +9,11 @@ id_part2.R -h | --help  show this message
 require(docopt)
 # retrieve the command-line arguments
 opts <- docopt(doc)
-save.image()
+source("context_io.R")
 
-MSD <- read.table(opts$`<input1>`, colClasses = "character")
+MSD <- context_rows(opts$`<input1>`)
 
-MSD_transposon_int <- read.table(opts$`<input2>`,
-                                    sep = "\t",
-                                    colClasses = "character")
+MSD_transposon_int <- context_rows(opts$`<input2>`)
 
 MSD_TEs_int_names <- unique(MSD_transposon_int$V4)
 

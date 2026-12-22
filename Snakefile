@@ -567,6 +567,7 @@ rule PCAs:
         "pacs.R"
 
 
+# Optional study analyses use the historical inputs and additional packages.
 rule ALFA:
     input:
         "Egrandis_297_v2.0.gene_exons.gff3",
@@ -619,76 +620,111 @@ rule distribution_of_the_marks_in_intersection:
 
 rule counts_larger_than_threshold:
     input:
-        expand("BRASUZ1_{tissue}_msp_bigger_than_threshold.txt", tissue=config["tissues_g4"])
+        expand("{group}_msp_bigger_than_threshold.txt", group=GROUPS)
     output:
-        expand("{file}", file=config["counts_larger_than_threshold"])
+        config["counts_larger_than_threshold"]
     shell:
-        """
-        cat {input} > {output[0]}
-        """
+        "LC_ALL=C sort -u {input:q} > {output:q}"
+
+
+PLOT_PREFIX = config["reproducibility_plot_name"][1]
+
 
 rule reproducibility_plot:
     input:
-        expand("{file}", file=config["counts_larger_than_threshold"]),
-        expand("counts/{counts_correction}", counts_correction=config["counts_correction"])[1],
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[0]
-    output:
-        expand("images/reprodutibility/{reproducibility_plot_name}.svg", reproducibility_plot_name=config["reproducibility_plot_name"])[0],
-        expand("{reproducibility_plot_name}.svg", reproducibility_plot_name=config["reproducibility_plot_name"])[1],
-        expand("{reproducibility_plot_name}_sampled_sites.svg", reproducibility_plot_name=config["reproducibility_plot_name"])[1],
-        expand("{reproducibility_plot_name}_methylated_sites.svg", reproducibility_plot_name=config["reproducibility_plot_name"])[1]
+        sampled=config["counts_larger_than_threshold"],
+        counts=FIXED_COUNTS,
+        hits=CONSENSUS[0],
+        io="workflow_io.R"
     params:
-        prefix=expand("{reproducibility_plot_name}", reproducibility_plot_name=config["reproducibility_plot_name"])[1]
+        tissues=TISSUES,
+        depth=EDGE["min_msp"]
+    output:
+        density="images/reprodutibility/" + config["reproducibility_plot_name"][0] + ".svg",
+        panels=[PLOT_PREFIX + sites + suffix + ".svg"
+                for suffix in ("", "_short_name")
+                for sites in ("", "_sampled_sites", "_methylated_sites")],
+        pairs=PLOT_PREFIX + "_pairs.tsv"
+    log: "logs/reproducibility_plot.log"
+    conda: "environment.yaml"
+    script:
+        "reproducibility.R"
+
+
+CONTEXT_FILES = ["genomic_context_files/" + name for name in config["genomic_context_outputs"]]
+CONTEXT_PARTS = ["p1_out1", "p1_out2", "p2_out1", "p2_out2", "p3_out1", "p3_out2",
+                 "p3_out3", "p4_out1", "p4_out2", "p4_out3", "p4_out4"]
+TISSUE_NAMES = ["BRASUZ1 Adult Leaf", "BRASUZ1 Juvenile Leaf", "BRASUZ1 Xylem"]
+CATEGORIES = ["intergenic", "exons", "transposons_within_intergenic_regions",
+              "transposons_within_intron_or_utr", "within_intron_utrs_of_genes"]
+
+
+rule gene_features:
+    input:
+        config["genome_annotation_file"]
+    output:
+        genes=CONTEXT_FILES[0],
+        exons="genomic_context_files/exons_features.gff3"
+    conda: "environment.yaml"
     shell:
-        "Rscript reproducibility.R --output {output[0]} --correlation_output {params.prefix} {input[0]} {input[1]} {input[2]}"
+        r"""
+        awk -F'\t' '$3 == "gene"' {input:q} | bedtools sort -i - > {output.genes:q}
+        awk -F'\t' '$3 == "exon"' {input:q} > {output.exons:q}
+        """
+
+
+rule genomic_intersections:
+    input:
+        plus=FINAL[1],
+        genes=CONTEXT_FILES[0],
+        exons="genomic_context_files/exons_features.gff3",
+        te=config["transposons_file"],
+        scripts=["id_part1.R", "id_part2.R", "id_part3.R", "id_part4.R", "context_io.R"]
+    output:
+        intersections=CONTEXT_FILES[1:6],
+        **{name: config[name] for name in CONTEXT_PARTS}
+    log: "logs/genomic_intersections.log"
+    conda: "environment.yaml"
+    shell:
+        r"""
+        exec 2> {log:q}
+        bedtools intersect -nonamecheck -wo -a {input.plus:q} -b {input.genes:q} > {output.intersections[0]:q}
+        Rscript id_part1.R --out1 {output.p1_out1:q} --out2 {output.p1_out2:q} \
+            {input.plus:q} {output.intersections[0]:q}
+        bedtools intersect -nonamecheck -wo -a {output.p1_out2:q} -b {input.te:q} > {output.intersections[1]:q}
+        Rscript id_part2.R --out1 {output.p2_out1:q} --out2 {output.p2_out2:q} \
+            {output.p1_out2:q} {output.intersections[1]:q}
+        bedtools intersect -nonamecheck -wo -a {output.p1_out1:q} -b {input.exons:q} > {output.intersections[2]:q}
+        Rscript id_part3.R --out1 {output.p3_out1:q} --out2 {output.p3_out2:q} --out3 {output.p3_out3:q} \
+            {output.p1_out1:q} {output.intersections[2]:q}
+        bedtools intersect -nonamecheck -wo -a {output.p3_out1:q} -b {input.te:q} > {output.intersections[3]:q}
+        bedtools intersect -nonamecheck -wo -a {output.p3_out3:q} -b {input.te:q} > {output.intersections[4]:q}
+        Rscript id_part4.R --out1 {output.p4_out1:q} --out2 {output.p4_out2:q} \
+            --out3 {output.p4_out3:q} --out4 {output.p4_out4:q} \
+            {output.p3_out1:q} {output.intersections[3]:q} {output.p3_out3:q} {output.intersections[4]:q}
+        """
+
 
 rule genomic_context:
     input:
-        expand("methylated_sites/{make_bed_methylated_sites}", make_bed_methylated_sites=config["make_bed_methylated_sites"])[1],
-        expand("edger_vs_deseq/{edger_vs_deseq2}", edger_vs_deseq2=config["edger_vs_deseq2_output"])[1],
-        expand("{genome}", genome=config["genome_annotation_file"]),
-        expand("{transposons_file}", transposons_file=config["transposons_file"])
+        consensus=CONSENSUS[1],
+        io="workflow_io.R",
+        context="context_io.R",
+        **{name: config[name] for name in ("p2_out1", "p2_out2", "p3_out2",
+                                          "p4_out1", "p4_out2", "p4_out3", "p4_out4")}
     output:
-        expand("genomic_context_files/{genomic_context}", genomic_context=config["genomic_context_outputs"])[0:6],
-        expand("images/genomic_context/{genomic_context}", genomic_context=config["genomic_context_outputs"])[6],
-        expand("{p2_out2}", p2_out2=config["p2_out2"]),
-        expand("{p4_out1}", p4_out1=config["p4_out1"]),
-        expand("{p4_out2}", p4_out2=config["p4_out2"]),
-        expand("{p4_out3}", p4_out3=config["p4_out3"]),
-        expand("{p4_out4}", p4_out4=config["p4_out4"])
-    params:
-        p1_out1=config["p1_out1"],
-        p1_out2=config["p1_out2"],
-        p2_out1=config["p2_out1"],
-        p2_out2=config["p2_out2"],
-        p3_out1=config["p3_out1"],
-        p3_out2=config["p3_out2"],
-        p3_out3=config["p3_out3"],
-        p4_out1=config["p4_out1"],
-        p4_out2=config["p4_out2"],
-        p4_out3=config["p4_out3"],
-        p4_out4=config["p4_out4"]
-    shell:
-        #Prepares the files
-        "grep \"gene\" {input[2]} > genomic_context_files/gene_features.gff3;"
-        "sortBed -i genomic_context_files/gene_features.gff3 > {output[0]};"
-        "grep \"exon\" {input[2]} > genomic_context_files/exons_features.gff3;"
-        "intersectBed -nonamecheck -wo -a {input[0]} -b {output[0]} > {output[1]};"
-        #Part1
-        "Rscript id_part1.R --out1 {params.p1_out1} --out2 {params.p1_out2} {input[0]} {output[1]};"
-        "sortBed -i {params.p1_out2} > {params.p1_out2}.sorted.bed;"
-        "intersectBed -nonamecheck -wo -a {params.p1_out2}.sorted.bed -b {input[3]} > {output[2]};"
-        #Part2
-        "Rscript id_part2.R --out1 {params.p2_out1} --out2 {params.p2_out2} {params.p1_out2} {output[2]};"
-        "intersectBed -nonamecheck -wo -a {params.p1_out1} -b genomic_context_files/exons_features.gff3 > {output[3]};"
-        #Part3
-        "Rscript id_part3.R --out1 {params.p3_out1} --out2 {params.p3_out2} --out3 {params.p3_out3} {params.p1_out1} {output[3]};"
-        "intersectBed -nonamecheck -wo -a {params.p3_out1} -b {input[3]} > {output[4]};"
-        "intersectBed -nonamecheck -wo -a {params.p3_out3} -b {input[3]} > {output[5]};"
-        #Part4
-        "Rscript id_part4.R --out1 {params.p4_out1} --out2 {params.p4_out2} --out3 {params.p4_out3} --out4 {params.p4_out4} {params.p3_out1} {output[4]} {params.p3_out3} {output[5]};"
-        #"Rscript id_pie_chart.R"
-        "Rscript id_pie_chart.R --out1 {output[6]} {params.p2_out2} {params.p2_out1} {params.p4_out1} {params.p4_out2} {params.p3_out2} {params.p4_out3} {params.p4_out4} {input[1]}"
+        charts=["images/genomic_context/" + config["genomic_context_outputs"][6]] +
+               [f"images/genomic_context/{name}_Mehylated_sites_distribution.svg"
+                for name in TISSUE_NAMES + ["intersection"]],
+        tables=["Mehylated_sites_distribution_graph_table.tst"] +
+               [f"{name}_Mehylated_sites_distribution_graph_table.tst"
+                for name in TISSUE_NAMES + ["intersection"]],
+        venn=[f"images/genomic_context/venn_plot_{name}_.svg" for name in CATEGORIES]
+    log: "logs/genomic_context.log"
+    conda: "environment.yaml"
+    script:
+        "id_pie_chart.R"
+
 
 rule distance_to_genes:
     input:
@@ -697,8 +733,8 @@ rule distance_to_genes:
     output:
         expand("distance_to_genes_and_TEs/{distance_to_genes_outputs}", distance_to_genes_outputs=config["distance_to_genes_outputs"])
     shell:
-        "sortBed -i {input[0]} > marks_sorted.bed;"
-        "closestBed -nonamecheck -s -D b -a marks_sorted.bed -b {input[1]} > {output[0]};"
+        "bedtools sort -i {input[0]:q} | "
+        "bedtools closest -nonamecheck -s -D b -a - -b {input[1]:q} > {output[0]:q}"
 
 rule distance_to_transposons:
     input:
@@ -707,22 +743,22 @@ rule distance_to_transposons:
     output:
         expand("distance_to_genes_and_TEs/{distance_to_transposons_outputs}", distance_to_transposons_outputs=config["distance_to_transposons_outputs"])
     shell:
-        "sortBed -i {input[0]} > marks_sorted.bed;"
-        "closestBed -nonamecheck -s -D b -a marks_sorted.bed -b {input[1]} > {output[0]};"
+        "bedtools sort -i {input[0]:q} | "
+        "bedtools closest -nonamecheck -s -D b -a - -b {input[1]:q} > {output[0]:q}"
 
 rule restriction_sites_distance_to_genes_and_TEs:
     input:
         expand("restriction_sites/{met_site_output}.bed", met_site_output=config["find_methylation_site_position_outputs_p2"])[1],
-        "Egrandis_297_v2.0_transposons.bed",
+        config["transposons_file"],
         expand("genomic_context_files/{genomic_context}", genomic_context=config["genomic_context_outputs"])[0]
     output:
         expand("distance_to_genes_and_TEs/{mspI_dist}.tst", mspI_dist=config["restriction_sites_distance_to_genes_and_TEs"])[0],
         expand("distance_to_genes_and_TEs/{mspI_dist}.tst", mspI_dist=config["restriction_sites_distance_to_genes_and_TEs"])[1]
     shell:
-        "sortBed -i {input[0]} > restriction_sites/tmp.bed;"
-        "mv restriction_sites/tmp.bed {input[0]};"
-        "closestBed -nonamecheck -s -D b -a {input[0]} -b {input[1]} > {output[0]};"
-        "closestBed -nonamecheck -s -D b -a {input[0]} -b {input[2]} > {output[1]}"
+        "bedtools sort -i {input[0]:q} | "
+        "bedtools closest -nonamecheck -s -D b -a - -b {input[1]:q} > {output[0]:q}; "
+        "bedtools sort -i {input[0]:q} | "
+        "bedtools closest -nonamecheck -s -D b -a - -b {input[2]:q} > {output[1]:q}"
 
 rule distance_graphs_g4:
     input:
@@ -792,27 +828,52 @@ rule BioMart:
     script:
         "BioMart.R"
 
+FISHER_FILES = ["sampled_mspI_fisher_test/" + name for name in config["sampled_mspI_fisher_test_output"]]
+
+
+rule mspi_gene_overlaps:
+    input:
+        genome=MSPI_SITES,
+        genes=CONTEXT_FILES[0],
+        sampled=MERGED
+    output:
+        genome=FISHER_FILES[0],
+        genomic_genes=FISHER_FILES[1],
+        sampled_genes=FISHER_FILES[2]
+    log: "logs/mspi_gene_overlaps.log"
+    conda: "environment.yaml"
+    shell:
+        r"""
+        exec 2> {log:q}
+        # Use the same representative CpG base as the genomic context rule.
+        awk 'BEGIN{{OFS="\t"}} {{$2+=1; $3=$2+1; print}}' {input.genome:q} > {output.genome:q}
+        bedtools intersect -nonamecheck -wo -a {output.genome:q} -b {input.genes:q} > {output.genomic_genes:q}
+        awk '$6 == "+"' {input.sampled:q} |
+            bedtools intersect -nonamecheck -wo -a - -b {input.genes:q} > {output.sampled_genes:q}
+        """
+
+
 rule sampled_mspI_fisher_test:
     input:
-        expand("restriction_sites/{met_site_output}.bed", met_site_output=config["find_methylation_site_position_outputs_p2"])[0],
-        expand("genomic_context_files/{genomic_context_outputs}", genomic_context_outputs=config["genomic_context_outputs"])[0],
-        expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed",
-        methylatio_site_output=config["detemines_sampled_site_position"])[1],
-        "tested_sites_to_methylation.txt",
-        expand("methylated_sites/{make_bed_methylated_sites}", make_bed_methylated_sites=config["make_bed_methylated_sites"])
+        genome=FISHER_FILES[0],
+        genomic_genes=FISHER_FILES[1],
+        sampled_genes=FISHER_FILES[2],
+        sampled=MERGED,
+        tested="tested_sites_to_methylation.txt",
+        methylated=FINAL[1],
+        overlapping_genes=config["p3_out2"],
+        overlapping_tes=config["p4_out2"],
+        io="workflow_io.R",
+        context="context_io.R"
     output:
-        expand("sampled_mspI_fisher_test/{sampled_mspI_fisher_test_output}", sampled_mspI_fisher_test_output=config["sampled_mspI_fisher_test_output"])
-    shell:
-        """
-            Rscript sampled_mspI_fisher_test.R --out1 {output[0]} {input[0]}
+        names=FISHER_FILES[3],
+        tests="sampled_mspI_fisher_test/fisher_tests.tsv",
+        excluded="sampled_mspI_fisher_test/ambiguous_methylated_sites.txt"
+    log: "logs/sampled_mspI_fisher_test.log"
+    conda: "environment.yaml"
+    script:
+        "sampled_mspI_fisher_test_part2.R"
 
-            intersectBed -nonamecheck -wo -a {output[0]} -b {input[1]} > {output[1]}
-
-            intersectBed -nonamecheck -wo -a {input[2]} -b {input[1]} > {output[2]}
-
-            Rscript sampled_mspI_fisher_test_part2.R --out1 {output[3]} {input[2]} {input[3]} {output[1]} {output[2]} {input[0]} {input[4]}
-
-        """
 
 rule distance_methylated_sites_to_genes:
     input:
@@ -838,7 +899,7 @@ rule install_org_db_package:
     input:
         expand("annotation/biomart_blast2go/{annotation_table_output}", annotation_table_output=config["make_annotation_table"]["annotation_table_output"])[2]
     output:
-        "org.Egrandis.eg.db"
+        directory("org.Egrandis.eg.db")
     script:
         "makeOrgPackage.R"
 
@@ -848,7 +909,8 @@ rule annotation_search:
         expand("{p4_out1}", p4_out1=config["p4_out1"])[0],
         expand("{p4_out4}", p4_out4=config["p4_out4"])[0],
         expand("annotation/biomart_blast2go/{annotation_table_output}", annotation_table_output=config["make_annotation_table"]["annotation_table_output"])[1],
-        config["genome_annotation_file"]
+        config["genome_annotation_file"],
+        universe=config["enrichment_params"]["universe_subset"] if config["enrichment_params"]["change_universe"] == "TRUE" else []
     params:
         sufix_g4=config["annotation_search_params"]["sufix_g4"],
         list_by=config["annotation_search_params"]["list_by"],
@@ -888,8 +950,9 @@ rule venn_plots_genes:
 rule annotation_search_venn_sub:
     input:
         expand("annotation/biomart_blast2go/{annotation_table_output}", annotation_table_output=config["make_annotation_table"]["annotation_table_output"])[1],
-        expand("venn_files/{outputs_venn}_genes.tst", outputs_venn=config["venn_plots"]["outputs"])[6:16],
-        config["genome_annotation_file"]
+        subsets=expand("venn_files/{outputs_venn}_genes.tst", outputs_venn=config["venn_plots"]["outputs"])[6:16],
+        genome=config["genome_annotation_file"],
+        universe=config["enrichment_params"]["universe_subset"] if config["enrichment_params"]["change_universe"] == "TRUE" else []
     params:
         sufix_g4=config["annotation_search_params"]["sufix_g4"],
         list_by=config["annotation_search_params"]["list_by"],
@@ -921,14 +984,16 @@ rule statistical_tests:
         "genomic_context_files/gene_features_sorted.gff3",
         "annotation/sample_annot/group4_methylated_genes_per_sample.tst",
         "genomic_context_files/group4_intersect_DE_transposons.txt",
-        "Egrandis_297_v2.0_transposons.bed",
+        config["transposons_file"],
+        expand("genomic_context_files/{name}", name=config["transposons_plots"]["transposons_table"])[0],
         "BRASUZ1 Adult Leaf_Mehylated_sites_distribution_graph_table.tst",
         "BRASUZ1 Juvenile Leaf_Mehylated_sites_distribution_graph_table.tst",
         "BRASUZ1 Xylem_Mehylated_sites_distribution_graph_table.tst",
         "distance_to_genes_and_TEs/distance_to_genes_features.txt",
         "distance_to_genes_and_TEs/distance_to_transposons_features.txt",
         "distance_to_genes_and_TEs/mspI_distance_to_genes_features.tst",
-        "distance_to_genes_and_TEs/mspI_distance_to_transposons_features.tst"
+        "distance_to_genes_and_TEs/mspI_distance_to_transposons_features.tst",
+        scripts=["statistical_tests.R", "context_io.R"]
     output:
         "genome_windows_1Mb.bed",
         "genome_windows_500kb.bed",
@@ -941,7 +1006,8 @@ rule statistical_tests:
         "images/association_plots/association_plot_TEs_with_genome.svg",
         "images/association_plots/association_plot_genomic_context.svg",
         "images/association_plots/association_plot_mspI_vicinity_genes.svg",
-        "images/association_plots/association_plot_mspI_vicinity_tes.svg"
+        "images/association_plots/association_plot_mspI_vicinity_tes.svg",
+        plus=temp("genomic_context_files/tested_plus_for_statistics.bed")
     shell:
        """
         bedtools makewindows -w 1000000 -b {input[0]} > {output[0]}
@@ -949,14 +1015,14 @@ rule statistical_tests:
         bedtools makewindows -w 250000 -b {input[0]} > {output[2]}
         bedtools makewindows -w 100000 -b {input[0]} > {output[3]}
 
-        grep "+" {input[1]} > temp_frags.bed
+        awk '$6 == "+"' {input[1]:q} > {output.plus:q}
 
-        bedtools coverage -counts -a {output[0]} -b temp_frags.bed > {output[4]}
-        bedtools coverage -counts -a {output[1]} -b temp_frags.bed > {output[5]}
-        bedtools coverage -counts -a {output[2]} -b temp_frags.bed > {output[6]}
-        bedtools coverage -counts -a {output[3]} -b temp_frags.bed > {output[7]}
+        bedtools coverage -counts -a {output[0]} -b {output.plus:q} > {output[4]}
+        bedtools coverage -counts -a {output[1]} -b {output.plus:q} > {output[5]}
+        bedtools coverage -counts -a {output[2]} -b {output.plus:q} > {output[6]}
+        bedtools coverage -counts -a {output[3]} -b {output.plus:q} > {output[7]}
 
-        Rscript statistical_tests.R --out1 {output[8]} --out2 {output[9]} --out3 {output[10]} --out4 {output[11]} {output[4]} {output[5]} {output[6]} {output[7]} {input[2]} temp_frags.bed {input[3]} {input[4]} {input[5]} {input[6]} {input[7]} "{input[8]}" "{input[9]}" "{input[10]}" {input[11]} {input[12]} {input[13]} {input[14]}
+        Rscript statistical_tests.R --out1 {output[8]} --out2 {output[9]} --out3 {output[10]} --out4 {output[11]} {output[4]} {output[5]} {output[6]} {output[7]} {input[2]} {output.plus:q} {input[3]} {input[4]} {input[5]} {input[6]} {input[7]} {input[8]:q} {input[9]:q} {input[10]:q} {input[11]:q} {input[12]:q} {input[13]:q} {input[14]:q} {input[15]:q}
         """
 
 rule fisher_test:
@@ -974,7 +1040,7 @@ rule genes_with_GBM:
     input:
         expand("sampled_mspI_fisher_test/{sampled_mspI_fisher_test_output}", sampled_mspI_fisher_test_output=config["sampled_mspI_fisher_test_output"])[3],
         expand("{gbm_list}", gbm_list=config["genes_with_GBM"]["gbm_list"]),
-        expand("sampled_mspI_fisher_test/{sampled_mspI_fisher_test_output}", sampled_mspI_fisher_test_output=config["sampled_mspI_fisher_test_output"])[1],
+        expand("sampled_mspI_fisher_test/{sampled_mspI_fisher_test_output}", sampled_mspI_fisher_test_output=config["sampled_mspI_fisher_test_output"])[2],
         expand("{intersect_params}_intersect_marks.txt", intersect_params=config["intersect_marks_params"]["prefix"]),
         expand("position_of_the_sampled_sites/{methylatio_site_output}_merged.bed", methylatio_site_output=config["detemines_sampled_site_position"])[1],
         expand("annotation/sample_annot/{annotation_search_outputs}", annotation_search_outputs=config["annotation_search_outputs"])[1:4]

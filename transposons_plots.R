@@ -97,8 +97,9 @@ transposon_in_genes <- read.table(snakemake@input[[2]], sep = "\t")
 transposons <- transposons[, c(4, 10)]
 transposon_in_genes <- transposon_in_genes[, c(4, 10)]
 
-marks_in_transp <- c(unique(as.character(transposons$V4)),
- unique(as.character(transposon_in_genes$V4)))
+# Include TE overlaps inside introns and UTRs in each tissue.
+transposons <- unique(rbind(transposons, transposon_in_genes))
+marks_in_transp <- unique(as.character(transposons$V4))
 
 # Reads the MSD-Methylated sites
 DM_marks <- read.table(snakemake@input[[3]],
@@ -218,7 +219,7 @@ if(use_intersections == TRUE){
 
         # check if in the regions with more than one TE, the TEs are of differently classified
         transp_unclass_final <- character()
-        for( t in 1:length(transp_unclass)){
+        for (t in seq_along(transp_unclass)){
 
             sum_of_class <- (length(grep("DMX", transp_unclass[t])) +
                                  length(grep("DTX", transp_unclass[t])) +
@@ -381,7 +382,7 @@ if(use_intersections == TRUE){
         transp_unclass <- unique(as.character(transp_subset[transp_subset %in% TE_not_class]))
 
         transp_unclass_final <- character()
-        for( t in 1:length(transp_unclass)){
+        for (t in seq_along(transp_unclass)){
 
             sum_of_class <- (length(grep("DMX", transp_unclass[t])) +
                                  length(grep("DTX", transp_unclass[t])) +
